@@ -992,7 +992,7 @@ class GrowthTests(unittest.TestCase):
         self.assertIn("+80.0",result["summary"])
         self.assertIn("地力D→地力C",result["summary"])
         # スコア未読込では適正を判定できないため、全帯判定である旨が出る。
-        self.assertIn("適正レベルを判定できないため、全帯で判定しています",result["summary"])
+        self.assertIn("適正を判定できないため全帯で判定",result["summary"])
         self.assertIn("未定",result["note"])
         # BP記録が無ければ空状態の案内を出す。
         page.evaluate("""()=>{
@@ -1059,8 +1059,8 @@ class GrowthTests(unittest.TestCase):
           renderBpChart(rowsFor(LV));
           return text;
         }""")
-        self.assertIn("適正レベル付近",summary)
-        self.assertIn("レベルをまたぐ区間",summary)
+        self.assertIn("適正付近",summary)
+        self.assertIn("レベルまたぎ",summary)
 
     def test_band_bp_summary_judges_around_proper_level(self):
         page=self.page()
@@ -1097,13 +1097,13 @@ class GrowthTests(unittest.TestCase):
           renderBpChart(rowsFor(LV));
           return out;
         }""")
-        self.assertIn("適正レベル付近",result["summary"])
+        self.assertIn("適正付近",result["summary"])
         self.assertIn("☆11上位～☆12下位",result["summary"])
         # 判定は☆11の帯だけ: 地力D(40.0)→地力S+(90.0)で+50.0、
         # 最も増える区間も☆11内（各帯+5.0の最初の組）。
         self.assertIn("+50.0",result["summary"])
-        self.assertIn("☆11 地力D→☆11 個人差C",result["summary"])
-        self.assertNotIn("☆9",result["summary"].split("適正から離れた")[0])
+        self.assertIn("地力D→個人差C",result["summary"])
+        self.assertNotIn("☆9",result["summary"])
         self.assertNotIn("161",result["summary"])
         self.assertEqual(result["rangeRects"],1)
         self.assertEqual(result["rangeLabel"],"判定範囲")
