@@ -1056,27 +1056,17 @@ function bandBpSeriesAll(){
 const BP_JUDGE_HALF=8;
 const BP_JUDGE_EXCLUDE=new Set(["超個人差","HARD地雷"]);
 
-// 総合適正判定（renderOverallSkill と同じ考え方）から適正☆と適正帯を取り、
+// 潜在実力モデル（estimateSkillModel）から適正帯を取り、
 // Skill Ratingも併記用に添える。判定できない場合は null。
-// NORMAL/HARD・表示レベルには連動しない（適正判定自体がNORMAL基準のため）。
+// NORMAL/HARD・表示レベルには連動しない（基準表は固定のため）。
 function properSkillInfo(){
   if(!Object.keys(SCORE).length) return null;
-  const ss={9:calcLevelSkill(9,2),10:calcLevelSkill(10,2),
-            11:calcLevelSkill(11,2),12:calcLevelSkill(12,2)};
-  let proper=null, ps=null, boundary=false;
-  if(ss[12].reachedIndex>=0){ proper=12; ps=ss[12]; }
-  else if(ss[11].promote){ proper=12; ps=ss[11]; boundary=true; }
-  else{
-    for(const lv of [11,10,9]){
-      if(ss[lv].reachedIndex>=0){ proper=lv; ps=ss[lv]; break; }
-    }
-  }
-  if(!ps) return null;
-  const band=adjustedProperBand(ps);
-  if(!band) return null;
+  const est=estimateSkillModel();
+  if(!est || !est.proper) return null;
+  const proper=est.proper.lv, band=est.proper.tier, boundary=est.boundary;
   // 境界層は☆11上位が現在地。アンカーは☆11の適正帯に置き、
   // 前後8帯で☆12下位まで自然に含める。
-  const anchorLv=boundary ? 11 : proper;
+  const anchorLv=proper;
   let anchorTier=band;
   if(anchorLv===10 && SOURCE10!=="kosho"){
     // 適正帯は胡椒氏版の帯名。NASK氏版表示では難度0〜10+へ比例対応させる。
@@ -1085,11 +1075,10 @@ function properSkillInfo(){
     const i=bands.indexOf(band);
     if(i>=0) anchorTier=order[Math.round(i/(bands.length-1)*(order.length-1))];
   }
-  const sr=calculateSkillRating();
   return {proper, band, boundary, anchorLv, anchorTier,
           label: boundary ? `☆11上位～☆12下位（☆11 ${band}付近）`
                           : `☆${proper} ${band}付近`,
-          ratingText: sr.rating!==null ? `Skill Rating ${sr.rating}` : ""};
+          ratingText: `Skill Rating ${est.rating}`};
 }
 
 // サマリー判定に使う帯の集合を決める。範囲は全難易度軸上の
@@ -1517,25 +1506,63 @@ function drawMore(id, total, limit, onMore){
   });
 }
 
-// 総合適正レベル判定（適正・挑戦・安定の共通基盤）。
-// 旧方式は帯内の全譜面（NO PLAY含む）を分母にしていたため、触っていない
-// 譜面が多い帯ほど達成率が下がり、特に安定が実力より何帯も
-// 低く出ていた。現在はプレー済み譜面を主対象とし、未プレーは0.5譜面分
-// だけ分母に入れる（未プレーは「まだ分からない」ので全否定も全肯定も
-// しない）。全譜面プレー済みなら旧方式とほぼ同じ率になる。
-// 個人差帯は、対応する地力帯（個人差C→地力C）の補助情報として0.5倍の
-// 重みで加える（個人差は得意・不得意の振れが大きいため同格にはしない）。
-// 超個人差・未定は難度軸に置けないため使わない。
-// プレー数が少ない帯は判定対象にしない（重み付きプレー6未満）。
-// ただし譜面数の少ない帯（☆11地力S+は1譜面等）は、ほぼ全てプレーして
-// いれば判定対象にする。
-// その☆全体のプレーが20未満のときは、従来どおり全譜面分母の率で判定する
-// （データが少ないうちは旧来の目安に寄せ、少数実績で跳ねさせない）。
-const SKILL_UNPLAYED_WEIGHT=0.5;  // 未プレー1譜面の分母への重み
-const SKILL_AUX_WEIGHT=0.5;       // 個人差帯の重み
-const SKILL_MIN_PLAYED=6;         // 帯を判定対象にする最小プレー数（重み付き）
-const SKILL_SMALL_LEVEL_PLAYED=20;// これ未満は従来方式（全譜面分母）
-const SKILL_STABLE_RATE=0.65;     // 安定: ノマゲ率（部分点・ブースト込み）の到達ライン
+// 潜在実力θの推定（Skill Rating・適正・挑戦・安定の共通基盤）。
+//
+// 旧方式は「適正☆の上位40譜面平均＋下位☆Bonus」で、成功した譜面だけを
+// 数える選択バイアスが大きく、安定も実測ノマゲ率の閾値判定だったため、
+// A-EASY中心に触っているプレイヤーでは安定がブレた。現在は☆9〜☆12の
+// プレー済み全譜面（FAILED含む）から、潜在実力θ（ptスケール）を
+// 順序ロジット型のモデルで推定する。
+//
+// 譜面の難度 d は ratingBase() の基礎点（☆12地力F=1000、1帯25pt）。
+// ランプ k 以上になる確率を P = logistic((θ - d - τk) / 30) とする。
+// τ は A-EASY 0 / EASY 25 / NORMAL 50 / HARD 100 / EX-HARD 150 / FC 200。
+// つまり θ は「A-EASYが50%出る難度」で、帯が1段上がると確率は
+// おおむね 50%→30% 程度に下がる傾きにしている。
+//
+// ただし記録ランプは「挑んだゲージ」で頭打ちになる。A-EASYしか
+// 触っていない人の A-EASY ランプを「EASYに届かなかった」と読むと
+// 実力を大きく過小評価する。そのため EASY以上の各閾値は
+// 「挑戦率 a_k で挑み、挑めば確率 p_k で届く」打ち切りとして扱う:
+//   P(記録が k 以上) = a_k * p_k
+// a_k は、十分易しい譜面（d <= θ-100）での到達割合からプレイヤーごとに
+// 推定する（易しい譜面では p_k がほぼ1なので、到達割合≒挑戦率）。
+// A-EASYの成否だけは全員が挑んだものとしてそのまま使う。
+//
+// BPは補助情報として使う。余裕 m = θ - d に対して典型BPを
+// 120 * exp(-0.011*m) とし（挑戦帯で約120、安定帯で約70、
+// 適正より2帯下で約40）、log(BP+8) のずれを頑健（Huber）な
+// 疑似尤度で評価する。+8 のオフセットは、易しい譜面でBPが0付近に
+// 張り付く下限効果でθが引き下げられるのを防ぐため。
+// 同じFAILEDでもBPが少なければθに近く、A-EASYでもBPが多ければ
+// 余裕が少ない、という読み方になる。
+//
+// 個人差帯は対応する地力帯の難度で重み0.5、☆10のF-はFの25pt下で
+// 重み0.5。超個人差・未定・帯不明は難度軸に置けないため使わない。
+// 未プレーは成否情報にせず、対象譜面数と不確実さ（±）にだけ反映する。
+// 事前分布はプレー済み譜面の難度中央値を中心とする弱い正規分布で、
+// 少数データで跳ねないようにする。
+//
+// Skill Rating = θ + 25。挑戦帯（A-EASY予測50%）の1帯上相当で、
+// 従来スケール（☆12下位入口≈1000、1帯25pt）に合わせた校正。
+// 上位40譜面平均だった旧方式より、高ランプが多い人では低く出る。
+//
+// 適正・挑戦・安定は同じθからの予測確率で定義する:
+//   挑戦 = A-EASY予測50%以上の最も高い帯
+//   適正 = A-EASY予測65%以上の最も高い帯
+//   安定 = NORMAL予測50%以上の最も高い帯
+// 安定はノマゲ基準のまま、実測率ではなくモデル予測で出すため、
+// NORMALをほとんど触っていなくてもブレない。定義上つねに
+// 安定 ≦ 適正 ≦ 挑戦 になり、距離も自然に収まる（丸めは不要）。
+const SKILL_SCALE=30;                       // ロジスティックの傾き（pt）
+const SKILL_TAU={2:0,3:25,4:50,5:100,6:150,7:200}; // ランプ閾値（pt）
+const SKILL_THRESHOLD_WEIGHT={3:0.6,4:0.6,5:0.5,6:0.4,7:0.3};
+const SKILL_ATTEMPT_DEFAULT={3:0.6,4:0.45,5:0.3,6:0.2,7:0.12};
+const SKILL_BP_WEIGHT=0.5;
+const SKILL_RATING_OFFSET=25;
+const SKILL_PROPER_PROB=0.65;   // 適正: A-EASY予測
+const SKILL_CHALLENGE_PROB=0.50;// 挑戦: A-EASY予測
+const SKILL_STABLE_PROB=0.50;   // 安定: NORMAL予測
 
 function skillBandsFor(lv){
   if(lv===9) return ["F","E","D","C","B","B+","A","A+"];
@@ -1557,107 +1584,10 @@ function skillRowsFor(lv){
     return {tier:nt,title,rank:sc?sc.rank:0,bp:sc?sc.bp:null};
   });
 }
-// 1譜面の「達成度」0〜1。目標ランプ以上は1、届かない場合もランプとBPで
-// 部分点を付ける。安定判定はノマゲ（NORMALクリア）基準で、EASYクリアは
-// 0.5、ASSISTクリアは0.25の部分点とする。FAILEDはBPが少ない場合だけ
-// 小さな部分点（BP60以下0.15、120以下0.05）に留める。
-function skillChartValue(rank,bp,minRank){
-  if(rank>=minRank) return 1;
-  if(rank<=0) return 0;
-  const hasBp=Number.isFinite(bp);
-  if(minRank===4){          // ノマゲ基準（安定判定）
-    if(rank===3) return 0.5;
-    if(rank===2) return 0.25;
-    if(rank===1) return hasBp&&bp<=60?0.15 : hasBp&&bp<=120?0.05 : 0;
-    return 0;
-  }
-  if(minRank===2){          // A-EASY相当
-    return hasBp && bp<=30 ? 0.2 : 0.05;
-  }
-  const d=minRank-rank;
-  return d===1?0.4 : d===2?0.2 : 0;
-}
-function calcLevelSkill(lv,minRank=2,requiredRate=0.52){
-  const bands=skillBandsFor(lv);
-  const rows=skillRowsFor(lv);
-  // 個人差X → 地力X の補助として束ねる（☆11/☆12のみ該当）。
-  const auxTier=t=>t.startsWith("個人差") ? "地力"+t.slice(3) : null;
-  const stats=bands.map(t=>{
-    let n=0,a=0,played=0,unplayed=0,value=0;
-    for(const r of rows){
-      const w=r.tier===t ? 1 : auxTier(r.tier)===t ? SKILL_AUX_WEIGHT : 0;
-      if(!w) continue;
-      n+=w;
-      if(r.rank>0){
-        played+=w;
-        value+=w*skillChartValue(r.rank,r.bp,minRank);
-        if(r.rank>=minRank) a+=w;
-      }else unplayed+=w;
-    }
-    return {t,n,a,played,unplayed,value,rate:0,eligible:false};
-  }).filter(x=>x.n);
-  const levelPlayed=stats.reduce((sum,x)=>sum+x.played,0);
-  const legacy=levelPlayed<SKILL_SMALL_LEVEL_PLAYED;
-  stats.forEach(x=>{
-    if(legacy){
-      // 従来方式: 地力帯の全譜面を分母にした単純な達成率。
-      const rr=rows.filter(r=>r.tier===x.t);
-      const hit=rr.filter(r=>r.rank>=minRank).length;
-      x.rate=rr.length?hit/rr.length:0;
-      x.rawRate=x.rate;
-      x.eligible=true;
-    }else{
-      const denom=x.played + x.unplayed*SKILL_UNPLAYED_WEIGHT;
-      x.rate=denom?x.value/denom:0;
-      // 表示用の実率（部分点・ブーストを含まない目標ランプ以上の割合）。
-      x.rawRate=denom?x.a/denom:0;
-      x.eligible=x.played>=SKILL_MIN_PLAYED
-        || (x.played>=1.5 && x.played/(x.played+x.unplayed)>=0.8);
-    }
-  });
-
-  // 上位帯実績ブースト。
-  // 1帯上=50%、2帯上=25%、3帯上=12.5%... と寄与を減衰させる。
-  // 偶発的な上位クリアで判定が跳ねすぎないよう、加点は最大10pt。
-  // （プレー済み中心の率になった分、旧方式よりブーストは控えめにする）
-  // プレー数が足りない帯の率は信頼度が低いのでブースト源にしない。
-  stats.forEach((x,i)=>{
-    let boost=0;
-    for(let j=i+1;j<stats.length;j++){
-      if(!stats[j].eligible) continue;
-      const distance=j-i;
-      const weight=Math.pow(0.5,distance);
-      boost += stats[j].rate * weight;
-    }
-    x.boost=Math.min(0.10,boost);
-    x.effectiveRate=Math.min(1,x.rate+x.boost);
-  });
-
-  let reached=null, reachedIndex=-1;
-  stats.forEach((x,i)=>{
-    if(x.eligible && x.effectiveRate>=requiredRate){
-      reached=x.t; reachedIndex=i;
-    }
-  });
-  const finalIndex=stats.length-1;
-  const promotionIndex=Math.max(0,finalIndex-2);
-  return {lv,bands:stats,reached,reachedIndex,finalIndex,promotionIndex,
-          legacy,
-          promote:reachedIndex>=promotionIndex && reachedIndex>=0};
-}
 // 適正・挑戦・安定の順序と距離を揃えるための全レベル共通の帯軸（易→難）。
 function skillAxis(){
   return [9,10,11,12].flatMap(lv=>
     skillBandsFor(lv).map(tier=>({lv,tier})));
-}
-
-// A-EASY相当52%到達帯は「挑戦到達」。適正地力としては1帯易しい側に補正する。
-// （分母がプレー済み中心になった分、旧方式の50%よりラインを上げている）
-// 最下位帯の場合はそれ以上下げられないので、その帯を返す。
-function adjustedProperBand(st){
-  if(st.reachedIndex<0 || !st.bands.length) return null;
-  const i=Math.max(0,st.reachedIndex-1);
-  return st.bands[i].t;
 }
 function levelLampRate(lv,minRank){
   const rows=skillRowsFor(lv);
@@ -1665,9 +1595,6 @@ function levelLampRate(lv,minRank){
   const a=rows.filter(r=>r.rank>=minRank).length;
   return {a,n:rows.length,rate:a/rows.length};
 }
-// 試験版 Skill Rating
-// 「どれだけ曲数を触ったか」ではなく、難しい譜面で得た上位実績を評価する。
-// 各譜面 = 難度基礎点 + ランプ加点。適正☆の上位40譜面平均を本体とする。
 function ratingBandIndex(lv,tier){
   const bands=skillBandsFor(lv);
   const i=bands.indexOf(tier);
@@ -1681,142 +1608,164 @@ function ratingBase(lv,tier){
   const levelBase={9:400,10:600,11:800,12:1000}[lv] ?? 0;
   return levelBase + i*25;
 }
-function lampBonus(rank){
-  // 譜面難度をRating本体とし、ランプは加点。
-  // A-EASYで譜面基礎点をそのまま評価する。
-  return ({2:0,3:25,4:50,5:100,6:150,7:200})[rank] ?? null;
+// 譜面の難度（pt）と重み。個人差帯は対応地力帯の難度で半分の重み。
+function skillDifficulty(lv,tier){
+  const base=ratingBase(lv,tier);
+  if(base!==null) return {d:base,weight:1};
+  if(tier.startsWith("個人差")){
+    const b=ratingBase(lv,"地力"+tier.slice(3));
+    if(b!==null) return {d:b,weight:0.5};
+  }
+  if(lv===10 && tier==="F-") return {d:ratingBase(10,"F")-25,weight:0.5};
+  return null; // 超個人差・未定・帯不明は使わない
+}
+function skillLogistic(x){
+  return 1/(1+Math.exp(-Math.max(-40,Math.min(40,x))));
+}
+// 難度dの譜面でランプrank以上になる予測確率。
+function skillProb(theta,d,rank){
+  return skillLogistic((theta-d-SKILL_TAU[rank])/SKILL_SCALE);
+}
+function skillObservations(){
+  const obs=[];
+  for(const lv of [9,10,11,12]){
+    for(const r of skillRowsFor(lv)){
+      if(r.rank<=0) continue;
+      const diff=skillDifficulty(lv,r.tier);
+      if(!diff) continue;
+      obs.push({lv,tier:r.tier,title:r.title,rank:r.rank,
+                bp:Number.isFinite(r.bp)?r.bp:null,...diff});
+    }
+  }
+  return obs;
+}
+// 推定は描画のたびに呼ばれるため、SCORE（と行取得関数）が同じ間は
+// 結果をキャッシュする。SCOREは読み込み時に丸ごと差し替わる。
+let SKILL_MODEL_CACHE={score:null,rowsFor:null,result:null};
+function estimateSkillModel(){
+  if(SKILL_MODEL_CACHE.score===SCORE && SKILL_MODEL_CACHE.rowsFor===skillRowsFor)
+    return SKILL_MODEL_CACHE.result;
+  const result=estimateSkillModelUncached();
+  SKILL_MODEL_CACHE={score:SCORE,rowsFor:skillRowsFor,result};
+  return result;
+}
+function estimateSkillModelUncached(){
+  const obs=skillObservations();
+  if(!obs.length) return null;
+  const sortedD=obs.map(o=>o.d).sort((a,b)=>a-b);
+  const priorMean=sortedD[Math.floor(sortedD.length/2)];
+  const priorSd=200;
+  // 触っていない難度より大きく上（下）へは外挿しない。易しい譜面の
+  // 成功だけでは上限が決まらないため、プレー済み最高難度+50ptを
+  // 超えた分と、最低難度-100ptを下回った分に強い罰則を付ける。
+  const capHi=sortedD[sortedD.length-1]+50;
+  const capLo=sortedD[0]-100;
+  // 難度×ランプ、難度×BPビンで集約してから尤度を計算する（高速化）。
+  const lampGroups=new Map(), bpGroups=new Map();
+  for(const o of obs){
+    const lk=o.d+"|"+o.rank;
+    lampGroups.set(lk,(lampGroups.get(lk)||0)+o.weight);
+    if(o.bp!==null){
+      const bin=Math.round(Math.log(o.bp+8)/0.1);
+      const bk=o.d+"|"+bin;
+      const g=bpGroups.get(bk)||{d:o.d,y:bin*0.1,weight:0};
+      g.weight+=o.weight; bpGroups.set(bk,g);
+    }
+  }
+  const lampList=[...lampGroups].map(([k,weight])=>{
+    const [d,rank]=k.split("|").map(Number); return {d,rank,weight};
+  });
+  const bpList=[...bpGroups.values()];
+  const loglik=(theta,attempt)=>{
+    let ll=-0.5*((theta-priorMean)/priorSd)**2;
+    if(theta>capHi) ll-=0.5*((theta-capHi)/30)**2;
+    if(theta<capLo) ll-=0.5*((theta-capLo)/30)**2;
+    for(const o of lampList){
+      const p2=skillProb(theta,o.d,2);
+      ll+=o.weight*(o.rank>=2 ? Math.log(Math.max(p2,1e-12))
+                               : Math.log(Math.max(1-p2,1e-12)));
+      if(attempt){
+        for(let k=3;k<=7;k++){
+          const q=attempt[k]*skillProb(theta,o.d,k);
+          ll+=o.weight*SKILL_THRESHOLD_WEIGHT[k]*
+            (o.rank>=k ? Math.log(Math.max(q,1e-12))
+                       : Math.log(Math.max(1-q,1e-12)));
+        }
+      }
+    }
+    for(const g of bpList){
+      const mu=Math.log(120*Math.exp(-0.011*(theta-g.d))+8);
+      const z=(g.y-mu)/0.6;
+      ll+=g.weight*SKILL_BP_WEIGHT*
+        (Math.abs(z)<=1.5 ? -0.5*z*z : -1.5*Math.abs(z)+1.125);
+    }
+    return ll;
+  };
+  const optimize=attempt=>{
+    let lo=250,hi=1450;
+    for(let i=0;i<34;i++){
+      const m1=lo+(hi-lo)*0.382, m2=lo+(hi-lo)*0.618;
+      if(loglik(m1,attempt)<loglik(m2,attempt)) lo=m1; else hi=m2;
+    }
+    return (lo+hi)/2;
+  };
+  // 第1段階: A-EASY成否とBPだけでθの当たりを付け、易しい譜面での
+  // 到達割合からゲージ挑戦率 a_k を推定する。
+  const theta0=optimize(null);
+  const easy=obs.filter(o=>o.d<=theta0-100);
+  const attempt={};
+  let prev=0.9;
+  for(let k=3;k<=7;k++){
+    let a=SKILL_ATTEMPT_DEFAULT[k];
+    if(easy.length>=20){
+      const share=easy.filter(o=>o.rank>=k).length/easy.length;
+      const avgP=easy.reduce((s,o)=>s+skillProb(theta0,o.d,k),0)/easy.length;
+      a=share/Math.max(avgP,0.2);
+    }
+    a=Math.min(prev,Math.max(0.05,Math.min(0.9,a)));
+    attempt[k]=a; prev=a;
+  }
+  const theta=optimize(attempt);
+  // 不確実さ: 曲率から標準誤差を求め、帯難度自体の誤差として
+  // 12ptの下限を合成する。表示は5pt単位に丸める。
+  const h=2;
+  const curv=(loglik(theta+h,attempt)-2*loglik(theta,attempt)
+              +loglik(theta-h,attempt))/(h*h);
+  const seModel=curv<0 ? Math.sqrt(-1/curv) : 100;
+  const se=Math.min(100,Math.max(10,
+    Math.round(Math.sqrt(seModel*seModel+144)/5)*5));
+  const axis=skillAxis().map(x=>({...x,d:ratingBase(x.lv,x.tier)}));
+  const pick=(rank,prob)=>{
+    let best=null;
+    for(const x of axis){
+      const p=skillProb(theta,x.d,rank);
+      if(p>=prob) best={...x,prob:p};
+    }
+    return best;
+  };
+  const challenge=pick(2,SKILL_CHALLENGE_PROB);
+  const proper=pick(2,SKILL_PROPER_PROB);
+  const stable=pick(4,SKILL_STABLE_PROB);
+  const byLevel={};
+  for(const lv of [9,10,11,12]){
+    const rows=obs.filter(o=>o.lv===lv);
+    byLevel[lv]={played:rows.length,
+                 bpCount:rows.filter(o=>o.bp!==null).length};
+  }
+  return {
+    theta, rating:Math.round(theta+SKILL_RATING_OFFSET), se,
+    played:obs.length, bpCount:obs.filter(o=>o.bp!==null).length,
+    attempt, byLevel, challenge, proper, stable,
+    properLevel:proper?.lv ?? challenge?.lv ?? 9,
+    boundary:!!(proper && challenge && proper.lv===11 && challenge.lv===12)
+  };
 }
 function calculateSkillRating(){
-  // 適正☆は既存の適正判定ロジックから独立して取得。
-  const ss={
-    9:calcLevelSkill(9,2),
-    10:calcLevelSkill(10,2),
-    11:calcLevelSkill(11,2),
-    12:calcLevelSkill(12,2)
-  };
-  let proper=9;
-  if(ss[12].reachedIndex>=0) proper=12;
-  else if(ss[11].promote) proper=12;
-  else {
-    for(const lv of [11,10,9]){
-      if(ss[lv].reachedIndex>=0){ proper=lv; break; }
-    }
-  }
-
-  function scoredRows(lv){
-    const out=[];
-    for(const r of skillRowsFor(lv)){
-      const base=ratingBase(lv,r.tier);
-      const bonus=lampBonus(r.rank);
-      if(base===null || bonus===null) continue;
-      out.push({
-        lv,tier:r.tier,title:r.title,rank:r.rank,
-        chart:keyOf(r.title)[1],basePoints:base,lampPoints:bonus,
-        rawPoints:base+bonus,
-        points:base+bonus
-      });
-    }
-    return out.sort((a,b)=>b.rawPoints-a.rawPoints);
-  }
-
-  // Rating本体：適正☆の上位40譜面だけ。
-  const main=scoredRows(proper).slice(0,40);
-  if(!main.length) return {
-    rating:null,count:0,top:[],proper,baseRating:null,totalBonus:0,
-    bonusByLevel:{},byLevel:{},best:null,worst:null,baseTotal:0
-  };
-
-  const baseTotal=main.reduce((sum,x)=>sum+x.rawPoints,0);
-  const baseRating=Math.round(baseTotal/main.length);
-
-  // 下位☆はRating本体へ混ぜず「ボーナス」にする。
-  // -1☆：上位15曲。基準点（基礎点+100pt）を超える強さをBonus化（最大+20）
-  // -2☆：上位5曲。 基準点（基礎点+150pt）を超える強さをBonus化（最大+5）
-  // -3☆以下：対象外
-  //
-  // これにより下位曲を大量に埋めても本体Ratingは上がらず、
-  // 下位☆で非常に強いランプを取った場合だけ少量の補助点になる。
-  const properFloor=ratingBase(proper,skillBandsFor(proper)[0]) || 0;
-  const bonusByLevel={};
-  const auxiliary=[];
-
-  const bonusRules=[
-    {diff:1,cap:15,rate:0.10,maxBonus:20},
-    {diff:2,cap:5, rate:0.05,maxBonus:5}
-  ];
-
-  for(const rule of bonusRules){
-    const lv=proper-rule.diff;
-    if(lv<9) continue;
-    const pool=scoredRows(lv).slice(0,rule.cap);
-
-    // 下位☆Bonusは「適正☆下限を超えたか」の0/1判定ではなく、
-    // 下位☆としてどれだけ強い高ランプ実績かを評価する。
-    // -1☆はその☆の基礎点+100pt（HARDクリアの加点分）を基準、
-    // -2☆は基礎点+150pt（EX-HARDクリアの加点分）を基準にする。
-    // 基準を超えた分だけ少量加点し、上限は従来どおり +20 / +5。
-    const lowerFloor=ratingBase(lv,skillBandsFor(lv)[0]) || 0;
-    const target=lowerFloor + (rule.diff===1 ? 100 : 150);
-    const excesses=pool.map(x=>Math.max(0,x.rawPoints-target));
-    const totalExcess=excesses.reduce((a,b)=>a+b,0);
-    const avgExcess=excesses.length ? totalExcess/excesses.length : 0;
-
-    // -1☆は平均超過の20%、-2☆は10%をBonus化。
-    const activeRate=rule.diff===1 ? 0.20 : 0.10;
-    const bonus=Math.min(rule.maxBonus, avgExcess*activeRate);
-
-    bonusByLevel[lv]={
-      count:pool.length,
-      avgRaw:pool.length
-        ? Math.round(pool.reduce((a,x)=>a+x.rawPoints,0)/pool.length)
-        : 0,
-      target,
-      avgExcess:Math.round(avgExcess),
-      bonus:Math.round(bonus*10)/10,
-      rows:pool.map((row,i)=>({...row,excess:excesses[i]})),
-      totalExcess,rate:activeRate,maxBonus:rule.maxBonus,limit:rule.cap
-    };
-    auxiliary.push(...pool);
-  }
-
-  const totalBonus=Object.values(bonusByLevel)
-    .reduce((sum,x)=>sum+x.bonus,0);
-  const rating=Math.round(baseRating+totalBonus);
-
-  const byLevel={
-    [proper]:{
-      count:main.length,
-      avg:baseRating,
-      role:"本体"
-    }
-  };
-  for(const [lv,v] of Object.entries(bonusByLevel)){
-    byLevel[lv]={
-      count:v.count,
-      avg:v.avgRaw,
-      role:"補助",
-      bonus:v.bonus,
-      avgExcess:v.avgExcess
-    };
-  }
-
-  // 最高/下限は本体40曲について表示する。
-  const best=main[0]||null;
-  const worst=main[main.length-1]||null;
-
-  return {
-    rating,
-    count:main.length,
-    top:main,
-    proper,
-    baseRating,
-    baseTotal,
-    totalBonus:Math.round(totalBonus*10)/10,
-    bonusByLevel,
-    byLevel,
-    best,
-    worst
-  };
+  const est=estimateSkillModel();
+  if(!est) return {rating:null,count:0,proper:9,theta:null,se:null,model:null};
+  return {rating:est.rating,theta:est.theta,se:est.se,
+          count:est.played,bpCount:est.bpCount,
+          proper:est.properLevel,model:est};
 }
 function ratingLampName(rank){
   return ({2:"A-EASY",3:"EASY",4:"NORMAL",5:"HARD",6:"EX-HARD",7:"FC"})[rank] || "";
@@ -1845,20 +1794,18 @@ function ratingGaugeHtml(sr,boundary=false){
   if(!sr || sr.rating===null) return "";
 
   const totalLabel=ratingLabel(sr.rating);
-  const baseLabel=ratingLabel(sr.baseRating);
   const levels=boundary?[11,12]:
-    [...new Set([sr.proper ?? ratingLevel(sr.baseRating),ratingLevel(sr.rating)])].sort((a,b)=>a-b);
+    [...new Set([sr.proper ?? ratingLevel(sr.rating),ratingLevel(sr.rating)])].sort((a,b)=>a-b);
   function markers(min,max){
     const pct=x=>(Math.max(min,Math.min(max,x))-min)/(max-min)*100;
-    return `<span class="rating-gauge-marker base" style="left:${pct(sr.baseRating)}%" title="Base ${sr.baseRating} (${baseLabel})"></span>
-      <span class="rating-gauge-marker final" style="left:${pct(sr.rating)}%" title="Final ${sr.rating} (${totalLabel})"></span>`;
+    return `<span class="rating-gauge-marker final" style="left:${pct(sr.rating)}%" title="Rating ${sr.rating} (${totalLabel})"></span>`;
   }
   const maps=levels.map(lv=>{
     const bands=ratingBandsFor(lv);
     const min=bands[0].min;
     const last=bands[bands.length-1];
     const max=lv<12?ratingBase(lv+1,skillBandsFor(lv+1)[0]):
-      Math.max(last.min+25,Math.ceil(Math.max(sr.rating,sr.baseRating)/25)*25);
+      Math.max(last.min+25,Math.ceil(sr.rating/25)*25);
     const active=sr.rating>=min && (lv===12 || sr.rating<max)?ratingBandFor(sr.rating).tier:null;
     const columns=bands.map((band,i)=>`${(bands[i+1]?.min ?? max)-band.min}fr`).join(" ");
     const outside=sr.rating<min?`現在のRatingは☆${lv}入口より下です。`:
@@ -1869,7 +1816,7 @@ function ratingGaugeHtml(sr,boundary=false){
     });
     return `<div class="rating-level-map" data-rating-level="${lv}" style="--rating-band-columns:${columns}">
       <div class="rating-gauge-head"><b>☆${lv} Rating Map</b></div>
-      <div class="rating-gauge-track" role="meter" aria-label="☆${lv} Rating Map" aria-valuemin="${min}" aria-valuemax="${max}" aria-valuenow="${Math.max(min,Math.min(max,sr.rating))}" aria-valuetext="${sr.rating}pt、${totalLabel}相当、Base ${sr.baseRating}pt、Bonus ${sr.totalBonus}pt">
+      <div class="rating-gauge-track" role="meter" aria-label="☆${lv} Rating Map" aria-valuemin="${min}" aria-valuemax="${max}" aria-valuenow="${Math.max(min,Math.min(max,sr.rating))}" aria-valuetext="${sr.rating}pt、${totalLabel}相当、推定の不確実さ±${sr.se}pt、対象${sr.count}譜面">
         ${bands.map((band,i)=>`<div class="rating-gauge-seg seg-${band.color} ${band.tier===active?'active':''}" title="${esc(band.tier)}：${ranges[i]}"></div>`).join("")}
         ${markers(min,max)}
       </div>
@@ -1887,16 +1834,11 @@ function ratingGaugeHtml(sr,boundary=false){
   return `<div class="rating-gauge" aria-label="Skill Rating gauge">
     ${maps}
     <div class="rating-gauge-legend">
-      <span class="rating-chip"><i class="dot-base"></i>Base ${sr.baseRating}</span>
-      <span class="rating-chip"><i class="dot-final"></i>Final ${sr.rating}</span>
-      <span class="rating-chip">Bonus +${sr.totalBonus}</span>
+      <span class="rating-chip"><i class="dot-final"></i>Rating ${sr.rating}</span>
+      <span class="rating-chip">±${sr.se}</span>
+      <span class="rating-chip">対象 ${sr.count}譜面</span>
     </div>
-    <div class="rating-gauge-meta">
-      <span>Base <b class="base-num">${sr.baseRating}</b></span>
-      <span>＋Bonus <b class="bonus-num">${sr.totalBonus}</b></span>
-      <span>最終 <b class="final-num">${sr.rating}</b></span>
-    </div>
-    <p class="rating-gauge-note">Rating基準表の帯名と基礎点（1帯25pt）から区切りを作っています。ランプ加点を含む試験的な目安で、適正・挑戦・安定とは別判定です。${levels.length>1?"レベルをまたぐため、関連する2つのMapを表示しています。":""}</p>
+    <p class="rating-gauge-note">潜在実力の推定値です。帯の区切りは1帯25ptで、適正・挑戦・安定も同じ推定から出しています。${levels.length>1?"レベルをまたぐため、関連する2つのMapを表示しています。":""}</p>
   </div>`;
 }
 
@@ -1908,7 +1850,7 @@ function skillCardHtml(sr, properText, band, challengeText, stableText, boundary
     <div class="skill-card-top">
       <div>
         <div class="skill-card-rating">${sr.rating}</div>
-        <div class="skill-card-sub">Skill Rating</div>
+        <div class="skill-card-sub">Skill Rating（±${sr.se}）</div>
       </div>
       <div class="skill-card-rank color-${ratingBandFor(sr.rating).color}">${label}相当</div>
     </div>
@@ -1935,41 +1877,27 @@ function skillCardHtml(sr, properText, band, challengeText, stableText, boundary
 
 function ratingBreakdownHtml(sr){
   if(!sr) return "";
-  const basis=`<p>基準表：☆9・☆10は胡椒氏版NORMAL、☆11・☆12もNORMAL表。画面で選択中の出典・NORMAL/HARDとは独立しています。未定・個人差など評価対象外の帯や、FAILED・未プレーは採用しません。</p>`;
-  if(sr.rating===null) return `<details id="ratingBreakdown" style="margin:.45em 0"><summary style="cursor:pointer;font-weight:700">Ratingの内訳</summary>${basis}<p>未判定：適正☆に評価対象のA-EASY以上の譜面がありません。</p></details>`;
-
-  const bonusParts=Object.keys(sr.bonusByLevel||{})
-    .map(Number).sort((a,b)=>b-a)
-    .map(lv=>{
-      const v=sr.bonusByLevel[lv];
-      return `☆${lv} +${v.bonus}pt`;
-    });
-
-  function poolTable(rows,role,lv){
-    return `<div class="tblwrap"><table data-rating-role="${role}" data-rating-level="${lv}">
-      <thead><tr><th>順位</th><th>曲名</th><th>譜面</th><th>☆</th><th>帯</th><th>ランプ</th><th>基礎点</th><th>ランプ加点</th><th>譜面点</th>${role==="bonus"?"<th>超過分</th>":""}</tr></thead>
-      <tbody>${rows.map((r,i)=>`<tr><td>${i+1}</td><td>${esc(r.title)}</td><td>${esc(r.chart)}</td><td>${r.lv}</td><td>${esc(r.tier)}</td><td>${ratingLampName(r.rank)}</td><td>${r.basePoints}</td><td>+${r.lampPoints}</td><td>${r.rawPoints}</td>${role==="bonus"?`<td>${r.excess===0?"0（加算0）":r.excess}</td>`:""}</tr>`).join("")}</tbody>
-    </table></div>`;
-  }
-  const bonusTables=Object.keys(sr.bonusByLevel).map(Number).sort((a,b)=>b-a).map(lv=>{
-    const v=sr.bonusByLevel[lv];
-    return `<h4>☆${lv} Bonus評価対象：${v.count} / 最大${v.limit}譜面</h4>
-      <p>基準点 ${v.target}pt。超過分＝max(0, 譜面点−基準点)。超過0の採用曲も平均の分母に含みます。</p>
-      ${v.count?poolTable(v.rows,"bonus",lv):"<p>採用曲はありません。</p>"}
-      <p>${v.count?`超過合計 ${v.totalExcess} ÷ ${v.count} × ${v.rate*100}%`:"採用0譜面"}
-        → 上限 +${v.maxBonus}pt、確定Bonus <b>+${v.bonus}pt</b>（小数1桁に丸め）。</p>`;
-  }).join("");
-
+  const basis=`<p>基準表：☆9・☆10は胡椒氏版NORMAL、☆11・☆12もNORMAL表。画面で選択中の出典・NORMAL/HARDとは独立しています。超個人差・未定は対象外、個人差帯は半分の重みで使います。</p>`;
+  if(sr.rating===null || !sr.model) return `<details id="ratingBreakdown" style="margin:.45em 0"><summary style="cursor:pointer;font-weight:700">Ratingの内訳</summary>${basis}<p>未判定：対象表でプレー済みの譜面がありません。</p></details>`;
+  const est=sr.model;
+  const pct=p=>`${Math.round(p*100)}%`;
+  const bandText=b=>b?`☆${b.lv} ${b.tier}`:"未到達";
+  const levelRows=[9,10,11,12].map(lv=>
+    `<tr><td>☆${lv}</td><td>${est.byLevel[lv].played}</td><td>${est.byLevel[lv].bpCount}</td></tr>`).join("");
+  const attemptText=[3,4,5,6,7].map(k=>
+    `${ratingLampName(k)} ${pct(est.attempt[k])}`).join(" / ");
   return `<details id="ratingBreakdown" style="margin:.45em 0">
     <summary style="cursor:pointer;font-weight:700">Ratingの内訳</summary>
     <div style="margin-top:.4em;line-height:1.75">
-      <div>Base <b>${sr.baseRating}</b> ＋ Bonus <b>${sr.totalBonus}</b>（${bonusParts.join(" / ")||"なし"}）</div>
       ${basis}
-      <h4>Base採用曲：☆${sr.proper} ${sr.count} / 最大40譜面</h4>
-      <p>譜面点＝基礎点＋ランプ加点。Base＝合計 ${sr.baseTotal} ÷ 採用 ${sr.count}譜面を整数に丸めた <b>${sr.baseRating}pt</b>。40譜面未満の場合も実際の採用数で平均します。</p>
-      ${poolTable(sr.top,"base",sr.proper)}
-      ${bonusTables||"<p>下位☆のBonus対象はありません。</p>"}
-      <p>最終Rating＝Base ${sr.baseRating} ＋ Bonus ${sr.totalBonus} を整数に丸めた <b>${sr.rating}pt</b>。Bonus上限適用後の加点を各曲へ配分した値ではありません。</p>
+      <p>☆9〜☆12のプレー済み譜面（FAILED含む）のランプとBPから潜在実力θを推定し、Skill Rating＝θ＋25ptとしています。成功した譜面だけの平均ではないため、未プレーの多さや挑んだゲージの偏り（A-EASY中心など）で大きくはブレません。</p>
+      <p>θ <b>${Math.round(est.theta)}pt</b>（±${est.se}）→ Rating <b>${sr.rating}pt</b>。対象 ${est.played}譜面（BP記録 ${est.bpCount}譜面）。</p>
+      <div class="tblwrap"><table data-rating-role="levels">
+        <thead><tr><th>レベル</th><th>対象譜面</th><th>BP記録</th></tr></thead>
+        <tbody>${levelRows}</tbody>
+      </table></div>
+      <p>挑戦 ${bandText(est.challenge)}（A-EASY予測${est.challenge?pct(est.challenge.prob):"-"}）／適正 ${bandText(est.proper)}（A-EASY予測${est.proper?pct(est.proper.prob):"-"}）／安定 ${bandText(est.stable)}（ノマゲ予測${est.stable?pct(est.stable.prob):"-"}）。</p>
+      <p>ゲージ挑戦率の推定：${attemptText}。記録ランプが挑んだゲージで頭打ちになる分を補正しています。</p>
     </div>
   </details>`;
 }
@@ -1986,104 +1914,8 @@ function renderOverallSkill(){
   if(!el) return;
   if(!Object.keys(SCORE).length){ el.innerHTML=""; return; }
 
-  // 挑戦到達=A-EASY相当52%、安定地力=ノマゲ率65%（どちらもプレー済み中心の率）。
-  const s9=calcLevelSkill(9,2), s10=calcLevelSkill(10,2), s11=calcLevelSkill(11,2), s12=calcLevelSkill(12,2);
-  const h9=calcLevelSkill(9,4,SKILL_STABLE_RATE), h10=calcLevelSkill(10,4,SKILL_STABLE_RATE),
-        h11=calcLevelSkill(11,4,SKILL_STABLE_RATE), h12=calcLevelSkill(12,4,SKILL_STABLE_RATE);
-  const levels=[s9,s10,s11,s12];
-
-  // 上位☆から独立評価する。
-  // 下位☆を埋めていなくても、☆12/11で実績があればそちらを優先する。
-  let proper=9, ps=s9, boundary=false;
-
-  if(s12.reachedIndex>=0){
-    // ☆12で到達帯があれば、☆12を適正☆とする。
-    proper=12; ps=s12;
-  }else if(s11.promote){
-    // ☆11上位まで来ているが☆12の到達帯はまだ無い → 境界層。
-    proper=12; ps=s11; boundary=true;
-  }else{
-    // ☆11→10→9の順で、実績が確認できる最も高いレベルを採用。
-    for(const st of [s11,s10,s9]){
-      if(st.reachedIndex>=0){ proper=st.lv; ps=st; break; }
-    }
-  }
-
-  const challengeBand=ps.reached || null;
-  const band=adjustedProperBand(ps) || (ps.bands[0]?.t ?? "未判定");
-  const stableMap={9:h9,10:h10,11:h11,12:h12};
-
-  // 安定地力はノマゲ率で判定。適正☆に到達帯が無ければ、下位☆を
-  // 順に探索して最初に見つかった到達帯を採用する。「未到達」で情報を捨てない。
-  let stableLevel=proper;
-  let stableState=stableMap[proper];
-  while(stableLevel>=9 && (!stableState || !stableState.reached)){
-    stableLevel--;
-    stableState=stableMap[stableLevel];
-  }
-  const stableBand=stableState && stableState.reached ? stableState.reached : "未到達";
-  // 順序と距離の整合: 安定は「適正の3帯下〜適正」の範囲に収める。
-  // 実測が範囲外のときは、未プレーや古い記録の影響が大きいとみて
-  // 適正からの推定として丸め、その旨を補足に書く。
-  const axis=skillAxis();
-  const axisPos=(lv,tier)=>axis.findIndex(x=>x.lv===lv && x.tier===tier);
-  const properPos=axisPos(boundary?11:proper,band);
-  let stableLabel="未到達", stableNote="";
-  if(stableBand!=="未到達"){
-    const empPos=axisPos(stableLevel,stableBand);
-    let pos=empPos;
-    if(challengeBand && properPos>=0 && empPos>=0){
-      pos=Math.min(Math.max(empPos,properPos-3),properPos);
-    }
-    const cell=pos>=0?axis[pos]:{lv:stableLevel,tier:stableBand};
-    stableLabel=(!boundary && cell.lv===proper) ? cell.tier
-                                                 : `☆${cell.lv} ${cell.tier}`;
-    const stat=stableState.bands[stableState.reachedIndex];
-    stableNote=pos!==empPos ? "適正から推定"
-      : stat ? `ノマゲ率${Math.round((stat.rawRate??stat.effectiveRate)*100)}%` : "";
-  }
-
-  // 適正より下はランプ更新の推奨対象。
-  // ☆差ではなく実績で段階を決定：HARD30% → EX-HARD、EX-HARD20% → FC。
-  const rec=[];
-  if(boundary){
-    rec.push(`☆12：下位帯へ挑戦`);
-    rec.push(`☆11：上位帯を継続攻略`);
-  }else{
-    if(proper+1<=12) rec.push(`☆${proper+1}：挑戦枠`);
-    rec.push(`☆${proper}：適正（${band} 前後を攻略）`);
-  }
-  for(let lv=proper-1;lv>=9;lv--){
-    if(boundary && lv===11) continue;
-
-    // 適正☆からの距離に応じて推奨ランプを段階化する。
-    // -1☆：HARD
-    // -2☆：EX-HARD
-    // -3☆以下：FULLCOMBO
-    const diff=proper-lv;
-
-    if(diff===1){
-      const hard=levelLampRate(lv,5);
-      rec.push(`☆${lv}：HARD埋め推奨（HARD以上 ${hard.a}/${hard.n}・${Math.round(hard.rate*100)}%）`);
-    }else if(diff===2){
-      const exh=levelLampRate(lv,6);
-      rec.push(`☆${lv}：EX-HARD埋め推奨（EX-HARD以上 ${exh.a}/${exh.n}・${Math.round(exh.rate*100)}%）`);
-    }else{
-      const fc=levelLampRate(lv,7);
-      rec.push(`☆${lv}：FC埋め推奨（FULLCOMBO ${fc.a}/${fc.n}・${Math.round(fc.rate*100)}%）`);
-    }
-  }
-
-  const properText = boundary
-    ? `☆11上位 ～ ☆12下位`
-    : `☆${proper}`;
-
-  const skillLine=
-    `適正地力：<b>${boundary?`☆11 ${band}`:band}</b>　` +
-    `挑戦到達：<b>${challengeBand || "未到達"}</b>（A-EASY相当52%）　` +
-    `安定地力：<b>${stableLabel}</b>（ノマゲ率65%）`;
-
   const sr=calculateSkillRating();
+  const est=sr.model;
   const ratingBreakdown=ratingBreakdownHtml(sr);
   const joinAudit=chartJoinAudit();
   const auditTotal=joinAudit.missingChart.length+joinAudit.suspicious.length;
@@ -2100,17 +1932,53 @@ function renderOverallSkill(){
     ? `<details style="margin:.35em 0;opacity:.82"><summary style="cursor:pointer">データ照合情報（L未記録 ${joinAudit.missingChart.length} / 要確認 ${joinAudit.suspicious.length}）</summary><div style="margin-top:.4em;line-height:1.65">${auditLines.join("<br><br>")}</div></details>`
     : `<div style="opacity:.7;font-size:.88em">データ照合：問題なし</div>`;
 
-  // 既にこの関数内で算出済みの値だけを表示に使う。
-  const challengeText = challengeBand
-    ? `☆${boundary?11:proper} ${challengeBand}` : "未到達";
-  const stableText = stableLabel;
-  const challengeStat=ps.bands[ps.reachedIndex];
+  if(!est){
+    el.innerHTML=`<h3>現在の適正</h3>${ratingBreakdown}${auditText}`;
+    return;
+  }
+
+  const proper=est.properLevel, boundary=est.boundary;
+  const band=est.proper?.tier ?? skillBandsFor(proper)[0];
+  const pct=p=>`${Math.round(p*100)}%`;
+  const properText=boundary ? `☆11上位 ～ ☆12下位` : `☆${proper}`;
+  const challengeText=est.challenge
+    ? `☆${est.challenge.lv} ${est.challenge.tier}` : "未到達";
+  const stableText=est.stable
+    ? (est.stable.lv===proper && !boundary ? est.stable.tier
+                                           : `☆${est.stable.lv} ${est.stable.tier}`)
+    : "未到達";
   const notes={
-    challenge: challengeStat
-      ? `A-EASY相当${Math.round(challengeStat.effectiveRate*100)}%` : "",
-    stable: stableNote
+    proper: est.proper ? `A-EASY予測${pct(est.proper.prob)}` : "",
+    challenge: est.challenge ? `A-EASY予測${pct(est.challenge.prob)}` : "",
+    stable: est.stable ? `ノマゲ予測${pct(est.stable.prob)}` : ""
   };
   const skillCard=skillCardHtml(sr, properText, band, challengeText, stableText, boundary, notes);
+
+  // 適正より下はランプ更新の推奨対象。
+  const rec=[];
+  if(boundary){
+    rec.push(`☆12：下位帯へ挑戦`);
+    rec.push(`☆11：上位帯を継続攻略`);
+  }else{
+    if(proper+1<=12) rec.push(`☆${proper+1}：挑戦枠`);
+    rec.push(`☆${proper}：適正（${band} 前後を攻略）`);
+  }
+  for(let lv=proper-1;lv>=9;lv--){
+    if(boundary && lv===11) continue;
+    // 適正☆からの距離に応じて推奨ランプを段階化する。
+    // -1☆：HARD / -2☆：EX-HARD / -3☆以下：FULLCOMBO
+    const diff=proper-lv;
+    if(diff===1){
+      const hard=levelLampRate(lv,5);
+      rec.push(`☆${lv}：HARD埋め推奨（HARD以上 ${hard.a}/${hard.n}・${Math.round(hard.rate*100)}%）`);
+    }else if(diff===2){
+      const exh=levelLampRate(lv,6);
+      rec.push(`☆${lv}：EX-HARD埋め推奨（EX-HARD以上 ${exh.a}/${exh.n}・${Math.round(exh.rate*100)}%）`);
+    }else{
+      const fc=levelLampRate(lv,7);
+      rec.push(`☆${lv}：FC埋め推奨（FULLCOMBO ${fc.a}/${fc.n}・${Math.round(fc.rate*100)}%）`);
+    }
+  }
 
   el.innerHTML=`<h3>現在の適正</h3>
     ${skillCard}
@@ -2120,7 +1988,7 @@ function renderOverallSkill(){
       <div style="margin-top:.4em;line-height:1.75">${rec.join("<br>")}</div>
     </details>
     ${auditText}
-    <div style="opacity:.7;font-size:.86em;margin-top:.55em">Ratingは試験値。Baseは適正☆上位40曲、下位☆は高ランプ実績をBonus評価。適正・挑戦・安定はプレー済み譜面・BP・個人差帯から推定。</div>`;
+    <div style="opacity:.7;font-size:.86em;margin-top:.55em">Rating・適正・挑戦・安定は、プレー済み譜面のランプとBPから推定した潜在実力の目安です。</div>`;
 }
 
 function render(){
