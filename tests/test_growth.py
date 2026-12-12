@@ -900,16 +900,58 @@ class GrowthTests(unittest.TestCase):
         self.assertAlmostEqual(result["at"]["avg"],10.0)
         self.assertIsNone(result["noBp"])
         self.assertIsNone(result["empty"])
-        # 未プレーのみの実データでは帯見出しに平均BPが出ない。
+        # 未プレーのみの実データでは帯見出しに調整平均BPが出ない。
         page.evaluate("(csv)=>start(csv)", score_csv([
             ("BP only","A",12,"NO PLAY",""),
         ]))
         page.locator(".tab[data-lv='12']").click()
         self.assertEqual(page.locator(".tierbp").count(),0)
-        # サンプル(☆11適正)では40%以上プレーした帯に平均BPが出る。
+        # サンプル(☆11適正)では40%以上プレーした帯に調整平均BPが出る。
         page.locator("#demoAgain").click()
         self.assertGreater(page.locator(".tierbp").count(),0)
-        self.assertRegex(page.locator(".tierbp").first.inner_text(), r"^平均BP \d+\.\d$")
+        self.assertRegex(page.locator(".tierbp").first.inner_text(), r"^調整平均BP \d+\.\d$")
+
+    def test_band_bp_trimmed_mean_reduces_outlier_impact(self):
+        page=self.page()
+        # 調整平均BP: 上下10%除外（floor(n*0.1)件ずつ）。9件以下は除外なし。
+        result=page.evaluate("""()=>{
+          const stat=vals=>bandBpStat(vals.map(bp=>({rank:4,bp})));
+          const seq=n=>Array.from({length:n},(_,i)=>i+1);
+          return {
+            n1:stat([42]),
+            n9:stat(seq(9)),          // 除外0件
+            n10:stat(seq(10)),        // 上下1件除外 -> 2..9
+            n19:stat(seq(19)),        // 上下1件除外 -> 2..18
+            n20:stat(seq(20)),        // 上下2件除外 -> 3..18
+            n100:stat(seq(100)),      // 上下10件除外 -> 11..90
+            outlier:stat([...Array(18).fill(50),0,1000]),
+            same:stat(Array(20).fill(77)),
+            zeros:stat([0,0,...Array(16).fill(60),300,300]),
+            detail:bandBpDetail(stat([...Array(18).fill(50),0,1000])),
+            detailSmall:bandBpDetail(stat([10,20,30])),
+          };
+        }""")
+        self.assertAlmostEqual(result["n1"]["avg"],42.0)
+        self.assertEqual(result["n1"]["trimmed"],0)
+        self.assertAlmostEqual(result["n9"]["avg"],5.0)
+        self.assertEqual(result["n9"]["trimmed"],0)
+        self.assertAlmostEqual(result["n10"]["avg"],5.5)
+        self.assertEqual(result["n10"]["trimmed"],1)
+        self.assertEqual(result["n10"]["usedCount"],8)
+        self.assertAlmostEqual(result["n19"]["avg"],10.0)
+        self.assertEqual(result["n19"]["trimmed"],1)
+        self.assertAlmostEqual(result["n20"]["avg"],10.5)
+        self.assertEqual(result["n20"]["trimmed"],2)
+        self.assertAlmostEqual(result["n100"]["avg"],50.5)
+        self.assertEqual(result["n100"]["trimmed"],10)
+        # 外れ値(0と1000)が除外され、単純平均より安定する。
+        self.assertAlmostEqual(result["outlier"]["avg"],50.0)
+        self.assertAlmostEqual(result["outlier"]["plainAvg"],95.0)
+        self.assertAlmostEqual(result["same"]["avg"],77.0)
+        self.assertAlmostEqual(result["zeros"]["avg"],60.0)
+        self.assertIn("単純平均 95.0",result["detail"])
+        self.assertIn("上下各2件除外",result["detail"])
+        self.assertIn("除外なし",result["detailSmall"])
 
     def test_band_average_bp_chart(self):
         page=self.page()

@@ -803,8 +803,8 @@ body{-webkit-text-size-adjust:100%;overscroll-behavior-y:contain}
   <h3 class="sect">ランプ分布</h3>
   <div id="dist"></div>
 
-  <h3 class="sect">帯別平均BP（難易度とBPの増え方）</h3>
-  <div class="tabs bpchart-tabs" role="group" aria-label="帯別平均BPグラフの表示範囲">
+  <h3 class="sect">帯別調整平均BP（難易度とBPの増え方）</h3>
+  <div class="tabs bpchart-tabs" role="group" aria-label="帯別調整平均BPグラフの表示範囲">
     <div class="tab act" data-bpscope="level">表示中レベル</div>
     <div class="tab" data-bpscope="all">全難易度 ☆9→☆12</div>
   </div>
@@ -912,7 +912,7 @@ let SCORE = {}, LV = "12", MODE = "normal", SOURCE10 = "nask";
 let OPEN = new Set();
 let LIMIT_NX = 25;   // 「次に狙う譜面」の表示件数
 let LIMIT_RC = 25;   // 「未プレーのおすすめ」の表示件数
-let BP_CHART_SCOPE = "level"; // 帯別平均BPグラフの範囲: level=表示中レベル / all=☆9→☆12通し
+let BP_CHART_SCOPE = "level"; // 帯別調整平均BPグラフの範囲: level=表示中レベル / all=☆9→☆12通し
 let SCRATCH_WEAK = false;  // 皿が苦手なら連皿譜面の優先度を下げる
 let PREV = null;              // 前回読み込み時のスナップショット
 let DIFFTEXT = null;          // 差分の表示内容
@@ -965,26 +965,45 @@ function bpHtml(r){
   return `<span class="bp-change ${improved?"bp-improved":"bp-worsened"}" aria-label="BP ${before}から${r.bp}に${improved?"減少":"増加"}">${before} → ${r.bp}</span>`;
 }
 
-// 帯の平均BP統計。平均はBPが記録されているプレー済み（FAILED以上）譜面だけを
-// 分母にする（未記録は除く）。reliable はプレー率40%以上かどうか。
-// 検索・傾向フィルタ・未達成のみ表示の影響を受けないよう、帯全体の行で判定する。
+// 帯の調整平均BP統計。対象はBPが記録されているプレー済み（FAILED以上）譜面
+// だけ（未記録は除く）。外れ値の影響を抑えるため、BP値を昇順に並べて
+// 上下それぞれ floor(n×0.1) 件を除外したトリム平均を avg とする
+// （BP記録9件以下は除外なしで単純平均と同じ。除外後も最低1件は残る）。
+// plainAvg は比較用の単純平均、trimmed は片側の除外件数。
+// reliable はプレー率40%以上かどうか。検索・傾向フィルタ・未達成のみ表示の
+// 影響を受けないよう、帯全体の行で判定する。
 function bandBpStat(rows){
   if(!rows.length) return null;
   const played=rows.filter(r=>r.rank>0);
-  const bps=played.filter(r=>Number.isFinite(r.bp));
-  return {avg: bps.length ? bps.reduce((sum,r)=>sum+r.bp,0)/bps.length : null,
-          played: played.length, total: rows.length, bpCount: bps.length,
+  const vals=played.filter(r=>Number.isFinite(r.bp)).map(r=>r.bp)
+                   .sort((a,b)=>a-b);
+  const n=vals.length;
+  const trimmed=Math.min(Math.floor(n*0.1), Math.floor((n-1)/2));
+  const used=vals.slice(trimmed, n-trimmed);
+  const mean=a=>a.length ? a.reduce((sum,v)=>sum+v,0)/a.length : null;
+  return {avg: mean(used), plainAvg: mean(vals),
+          trimmed, usedCount: used.length,
+          played: played.length, total: rows.length, bpCount: n,
           rate: played.length/rows.length,
           reliable: played.length*5 >= rows.length*2};   // プレー率40%以上
 }
 
-// 帯見出しの平均BP。プレー率40%以上の帯だけ表示する。
+// 調整平均BPの内訳文（ツールチップ用）。単純平均も併記して比較できるようにする。
+function bandBpDetail(s){
+  return s.trimmed>0
+    ? `調整平均BP ${s.avg.toFixed(1)}（単純平均 ${s.plainAvg.toFixed(1)}、`
+      + `上下各${s.trimmed}件除外／BP記録${s.bpCount}件中${s.usedCount}件で平均）`
+    : `調整平均BP ${s.avg.toFixed(1)}（BP記録${s.bpCount}件、`
+      + `件数が少ないため除外なし＝単純平均）`;
+}
+
+// 帯見出しの調整平均BP。プレー率40%以上の帯だけ表示する。
 function bandAvgBp(rows){
   const s=bandBpStat(rows);
   return (s && s.reliable && s.avg!==null) ? s : null;
 }
 
-// 帯別平均BPグラフの横軸（易→難）。表示中のレベル・出典に連動する。
+// 帯別調整平均BPグラフの横軸（易→難）。表示中のレベル・出典に連動する。
 // 「未定」は難度軸に置けないため除外する。
 const BP_CHART_ORDER={
   "9": ["F","E","D","C","B","B+","A","A+","超個人差"],
@@ -1019,7 +1038,7 @@ function bandBpSeriesAll(){
       .map(s=>({...s, label:`☆${lv} ${s.tier}`})));
 }
 
-// 難易度帯が上がるにつれて平均BPがどう増えるかを見る折れ線グラフ（素のSVG）。
+// 難易度帯が上がるにつれて調整平均BPがどう増えるかを見る折れ線グラフ（素のSVG）。
 // プレー率40%未満の帯は参考値として薄く（白抜き点・破線）表示し、
 // BP記録の無い帯は欠測として線をつながない。
 function renderBpChart(all){
@@ -1029,7 +1048,7 @@ function renderBpChart(all){
   const pts=series.filter(s=>s.avg!==null);
   if(!pts.length){
     box.innerHTML=`<p class="bpchart-empty">BP記録のあるプレー済み譜面がまだありません。`
-      + `スコアを読み込むと、難易度帯ごとの平均BPがここに表示されます。</p>`;
+      + `スコアを読み込むと、難易度帯ごとの調整平均BPがここに表示されます。</p>`;
     return;
   }
   const slot=allScope?48:54, ml=46, mr=16, mt=28, mb=allScope?80:66, H=allScope?298:284;
@@ -1039,8 +1058,8 @@ function renderBpChart(all){
   const yMax=Math.max(step, Math.ceil(maxAvg/step)*step);
   const x=i=>ml+slot*i+slot/2;
   const y=v=>mt+plotH*(1-v/yMax);
-  const tip=s=>`${s.label}｜平均BP ${s.avg.toFixed(1)}｜プレー済み ${s.played}/${s.total}譜面`
-    + `（${(s.rate*100).toFixed(0)}%）・BP記録あり${s.bpCount}譜面`
+  const tip=s=>`${s.label}｜${bandBpDetail(s)}｜プレー済み ${s.played}/${s.total}譜面`
+    + `（${(s.rate*100).toFixed(0)}%）`
     + (s.reliable ? "" : "｜プレー率40%未満のため参考値");
 
   let svg="";
@@ -1077,12 +1096,12 @@ function renderBpChart(all){
       + `<text class="bp-val${s.reliable?"":" ref"}" x="${x(i)}" y="${y(s.avg)-r-4}">${s.avg.toFixed(1)}</text>`;
   });
 
-  // 一言サマリー: 40%以上の帯で、易→難に平均BPがどれだけ増えるか。
+  // 一言サマリー: 40%以上の帯で、易→難に調整平均BPがどれだけ増えるか。
   const rel=pts.filter(s=>s.reliable);
   let summary;
   if(rel.length>=2){
     const first=rel[0], last=rel[rel.length-1], diff=last.avg-first.avg;
-    summary=`プレー率40%以上の帯では <b>${esc(first.label)}</b> 平均BP ${first.avg.toFixed(1)} から `
+    summary=`プレー率40%以上の帯では <b>${esc(first.label)}</b> 調整平均BP ${first.avg.toFixed(1)} から `
       + `<b>${esc(last.label)}</b> ${last.avg.toFixed(1)} まで、`
       + `${diff>=0?"+":""}${diff.toFixed(1)} 変化しています。`;
     let steep=null;
@@ -1107,17 +1126,20 @@ function renderBpChart(all){
     + `<td class="num">${s.bpCount}</td></tr>`).join("");
   box.innerHTML=`<p class="bpchart-summary">${summary}</p>`
     + `<div class="bpchart-wrap"><svg viewBox="0 0 ${W} ${H}" style="min-width:${W}px" role="img" `
-    + `aria-label="帯別平均BPグラフ。横軸は${allScope?"☆9から☆12までの難易度帯":"難易度帯"}（易から難）、縦軸は平均BP。${esc(summary.replace(/<[^>]+>/g,""))}">`
+    + `aria-label="帯別調整平均BPグラフ。横軸は${allScope?"☆9から☆12までの難易度帯":"難易度帯"}（易から難）、縦軸は調整平均BP。${esc(summary.replace(/<[^>]+>/g,""))}">`
     + svg+`</svg></div>`
-    + `<p class="bpchart-note">● プレー率40%以上（帯見出しの平均BPと同じ基準）／`
+    + `<p class="bpchart-note">● プレー率40%以上（帯見出しの調整平均BPと同じ基準）／`
     + `○ 40%未満は参考値（薄表示・破線）。点の大きさはBP記録譜面数、`
-    + `点に触れる／カーソルを合わせると内訳が出ます。BP記録の無い帯は欠測として線をつなぎません。`
+    + `点に触れる／カーソルを合わせると内訳が出ます。`
+    + `調整平均BPは外れ値の影響を抑えるため、BP記録の上下10%を除外した平均です`
+    + `（BP記録9件以下の帯は除外なし＝単純平均）。`
+    + `BP記録の無い帯は欠測として線をつなぎません。`
     + `「未定」帯は難度軸に置けないため除外しています。`
     + (allScope ? `☆9→☆12を通しで表示し、縦の破線がレベル境界です。`
         + `☆10は現在の出典、NORMAL/HARDは現在の表に連動します（☆9はNORMAL帯）。` : "")
     + `</p>`
     + `<details class="bpchart-table"><summary>数値で見る</summary>`
-    + `<div class="tblwrap"><table><thead><tr><th>帯</th><th class="num">平均BP</th>`
+    + `<div class="tblwrap"><table><thead><tr><th>帯</th><th class="num">調整平均BP</th>`
     + `<th class="num">プレー済み</th><th class="num">BP記録</th></tr></thead>`
     + `<tbody>${rows}</tbody></table></div></details>`;
 }
@@ -2061,7 +2083,7 @@ function render(){
     head.setAttribute("aria-expanded", OPEN.has(t)?"true":"false");
     const bpStat=bandAvgBp(all.filter(r=>r.tier===t));
     const bpStatHtml=bpStat
-      ? `<span class="tierbp" title="プレー済み ${bpStat.played}/${bpStat.total}譜面（${(bpStat.played/bpStat.total*100).toFixed(0)}%）・BP記録あり${bpStat.bpCount}譜面の平均">平均BP ${bpStat.avg.toFixed(1)}</span>`
+      ? `<span class="tierbp" title="プレー済み ${bpStat.played}/${bpStat.total}譜面（${(bpStat.played/bpStat.total*100).toFixed(0)}%）・${esc(bandBpDetail(bpStat))}">調整平均BP ${bpStat.avg.toFixed(1)}</span>`
       : "";
     head.innerHTML=`<span class="caret">▶</span><span class="tiername">${esc(t)}</span>
       <span class="tiernum">${a} / ${n}　${(a/n*100).toFixed(0)}%</span>${bpStatHtml}
@@ -2116,7 +2138,7 @@ function render(){
       <span class="ct">${c} / ${pc.toFixed(1)}%</span></div>`;
   }).join("");
 
-  // --- 帯別平均BPグラフ（検索・絞り込みの影響を受けない帯全体の統計） ---
+  // --- 帯別調整平均BPグラフ（検索・絞り込みの影響を受けない帯全体の統計） ---
   renderBpChart(all);
 
   // --- 未プレーのおすすめ（易しい帯から） ---
