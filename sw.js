@@ -1,4 +1,4 @@
-const CACHE = "lampgrid-v32";
+const CACHE = "lampgrid-v33";
 const ASSETS = [
   "./", "./index.html", "./manifest.webmanifest",
   "./icon-192.png", "./icon-512.png", "./icon-512-maskable.png", "./icon-180.png",

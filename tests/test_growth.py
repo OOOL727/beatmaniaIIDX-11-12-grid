@@ -879,6 +879,38 @@ class GrowthTests(unittest.TestCase):
         page.evaluate("overallSkill.innerHTML=ratingGaugeHtml({rating:null})")
         self.assertEqual(page.locator(".rating-gauge").count(),0)
 
+    def test_band_average_bp_shows_only_at_40_percent_played(self):
+        page=self.page()
+        # 境界: 10譜面中3譜面プレー(30%)は非表示、4譜面(40%)で表示。
+        # BP未記録のプレー済み譜面は平均の分母に入れない。
+        result=page.evaluate("""()=>{
+          const row=(rank,bp)=>({rank,bp});
+          const below=bandAvgBp([row(4,10),row(5,20),row(1,30),
+            ...Array.from({length:7},()=>row(0,null))]);
+          const at=bandAvgBp([row(4,10),row(5,20),row(1,null),row(7,0),
+            ...Array.from({length:6},()=>row(0,null))]);
+          const noBp=bandAvgBp([row(4,null),row(5,null),row(4,null),row(5,null),
+            ...Array.from({length:6},()=>row(0,null))]);
+          return {below, at, noBp, empty:bandAvgBp([])};
+        }""")
+        self.assertIsNone(result["below"])
+        self.assertEqual(result["at"]["played"],4)
+        self.assertEqual(result["at"]["total"],10)
+        self.assertEqual(result["at"]["bpCount"],3)
+        self.assertAlmostEqual(result["at"]["avg"],10.0)
+        self.assertIsNone(result["noBp"])
+        self.assertIsNone(result["empty"])
+        # 未プレーのみの実データでは帯見出しに平均BPが出ない。
+        page.evaluate("(csv)=>start(csv)", score_csv([
+            ("BP only","A",12,"NO PLAY",""),
+        ]))
+        page.locator(".tab[data-lv='12']").click()
+        self.assertEqual(page.locator(".tierbp").count(),0)
+        # サンプル(☆11適正)では40%以上プレーした帯に平均BPが出る。
+        page.locator("#demoAgain").click()
+        self.assertGreater(page.locator(".tierbp").count(),0)
+        self.assertRegex(page.locator(".tierbp").first.inner_text(), r"^平均BP \d+\.\d$")
+
 
 if __name__ == "__main__":
     unittest.main()

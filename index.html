@@ -144,7 +144,7 @@ input[type=file]{position:absolute;width:1px;height:1px;opacity:0}
   .detail th.tend{display:none}
 }
 .tiername{font-size:15px;font-weight:800;letter-spacing:.1em}
-.tiernum{font-size:11px;color:var(--dim);font-variant-numeric:tabular-nums}
+.tiernum,.tierbp{font-size:11px;color:var(--dim);font-variant-numeric:tabular-nums}
 .bar{height:5px;background:#2a354b;border-radius:3px;overflow:hidden;flex:1;min-width:120px}
 .bar i{display:block;height:100%;background:linear-gradient(90deg,var(--aeasy),var(--clear))}
 
@@ -928,6 +928,19 @@ function bpHtml(r){
   if(!Number.isFinite(before) || before===r.bp) return String(r.bp);
   const improved=r.bp<before;
   return `<span class="bp-change ${improved?"bp-improved":"bp-worsened"}" aria-label="BP ${before}から${r.bp}に${improved?"減少":"増加"}">${before} → ${r.bp}</span>`;
+}
+
+// 帯の平均BP。帯の譜面の40%以上をプレー済み（FAILED以上）のときだけ表示する。
+// 平均はBPが記録されているプレー済み譜面だけを分母にする（未記録は除く）。
+// 検索・傾向フィルタ・未達成のみ表示の影響を受けないよう、帯全体の行で判定する。
+function bandAvgBp(rows){
+  if(!rows.length) return null;
+  const played=rows.filter(r=>r.rank>0);
+  if(played.length*5 < rows.length*2) return null;   // プレー率40%未満
+  const bps=played.filter(r=>Number.isFinite(r.bp));
+  if(!bps.length) return null;
+  return {avg: bps.reduce((sum,r)=>sum+r.bp,0)/bps.length,
+          played: played.length, total: rows.length, bpCount: bps.length};
 }
 
 // ノマゲ系ゲージ(A-EASY/EASY/NORMAL)は回復が大きく、ラス殺しはBPが少なくても届きにくい。
@@ -1867,8 +1880,12 @@ function render(){
     const head=document.createElement("div");
     head.className="tierhead"; head.tabIndex=0; head.setAttribute("role","button");
     head.setAttribute("aria-expanded", OPEN.has(t)?"true":"false");
+    const bpStat=bandAvgBp(all.filter(r=>r.tier===t));
+    const bpStatHtml=bpStat
+      ? `<span class="tierbp" title="プレー済み ${bpStat.played}/${bpStat.total}譜面（${(bpStat.played/bpStat.total*100).toFixed(0)}%）・BP記録あり${bpStat.bpCount}譜面の平均">平均BP ${bpStat.avg.toFixed(1)}</span>`
+      : "";
     head.innerHTML=`<span class="caret">▶</span><span class="tiername">${esc(t)}</span>
-      <span class="tiernum">${a} / ${n}　${(a/n*100).toFixed(0)}%</span>
+      <span class="tiernum">${a} / ${n}　${(a/n*100).toFixed(0)}%</span>${bpStatHtml}
       <span class="bar"><i style="width:${a/n*100}%"></i></span>`;
 
     const grid=document.createElement("div");
