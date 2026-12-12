@@ -1551,14 +1551,19 @@ function drawMore(id, total, limit, onMore){
 // 事前分布はプレー済み譜面の難度中央値を中心とする弱い正規分布で、
 // 少数データで跳ねないようにする。
 //
-// Skill Rating = θ + 25。挑戦帯（A-EASY予測50%）の1帯上相当で、
-// 従来スケール（☆12下位入口≈1000、1帯25pt）に合わせた校正。
+// Skill Rating = θ + 37。挑戦基準（A-EASY予測45%の難度 θ+6pt）から
+// 約1.25帯上に置く校正定数で、従来スケール（☆12下位入口≈1000、
+// 1帯25pt）と体感に合わせている。θ自体の推定は変えず、
+// 基準の緩和（下記）と合わせて半帯程度の上乗せになる。
 // 上位40譜面平均だった旧方式より、高ランプが多い人では低く出る。
 //
 // 適正・挑戦・安定は同じθからの予測確率で定義する:
-//   挑戦 = A-EASY予測50%以上の最も高い帯
-//   適正 = A-EASY予測65%以上の最も高い帯
-//   安定 = NORMAL予測50%以上の最も高い帯
+//   挑戦 = A-EASY予測45%以上の最も高い帯
+//   適正 = A-EASY予測55%以上の最も高い帯（半分強通る帯）
+//   安定 = NORMAL予測45%以上の最も高い帯
+// 当初は挑戦50%／適正65%／安定50%だったが、体感より低く出たため
+// 半帯程度緩めた。安定の難度上限は θ-44pt、適正は θ-6pt、
+// 挑戦は θ+6pt で、順序は定義上つねに保たれる。
 // 安定はノマゲ基準のまま、実測率ではなくモデル予測で出すため、
 // NORMALをほとんど触っていなくてもブレない。定義上つねに
 // 安定 ≦ 適正 ≦ 挑戦 になり、距離も自然に収まる（丸めは不要）。
@@ -1568,10 +1573,10 @@ const SKILL_THRESHOLD_WEIGHT={3:0.6,4:0.6,5:0.5,6:0.4,7:0.3};
 const SKILL_ATTEMPT_DEFAULT={3:0.6,4:0.45,5:0.3,6:0.2,7:0.12};
 const SKILL_BP_WEIGHT=0.5;
 const SKILL_LAPSE=0.02;         // A-EASY成否のラプス率（適当プレー等の混合）
-const SKILL_RATING_OFFSET=25;
-const SKILL_PROPER_PROB=0.65;   // 適正: A-EASY予測
-const SKILL_CHALLENGE_PROB=0.50;// 挑戦: A-EASY予測
-const SKILL_STABLE_PROB=0.50;   // 安定: NORMAL予測
+const SKILL_RATING_OFFSET=37;
+const SKILL_PROPER_PROB=0.55;   // 適正: A-EASY予測
+const SKILL_CHALLENGE_PROB=0.45;// 挑戦: A-EASY予測
+const SKILL_STABLE_PROB=0.45;   // 安定: NORMAL予測
 
 function skillBandsFor(lv){
   if(lv===9) return ["F","E","D","C","B","B+","A","A+"];

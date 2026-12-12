@@ -749,7 +749,7 @@ class GrowthTests(unittest.TestCase):
         page.locator("#demoStart").click()
         # 全レベル・全プレー済み譜面が対象。成功譜面だけの平均ではない。
         result=self.rating_fixture(page,{12:45,11:20,10:8,9:10})
-        self.assertEqual((result["rating"],result["count"],result["se"]),(1250,83,15))
+        self.assertEqual((result["rating"],result["count"],result["se"]),(1262,83,15))
         self.assertEqual(result["proper"],12)
         page.locator("#ratingBreakdown summary").click()
         self.assertEqual(page.locator("[data-rating-role='levels'] tbody tr").count(),4)
@@ -765,13 +765,13 @@ class GrowthTests(unittest.TestCase):
         page=self.page()
         # 少数データでも推定するが、不確実さ（±）が大きくなる。
         result=self.rating_fixture(page,{12:1,11:3,10:3},{12:[2],11:[7,2,2],10:[7,2,2]})
-        self.assertEqual((result["rating"],result["count"],result["se"]),(1060,7,55))
+        self.assertEqual((result["rating"],result["count"],result["se"]),(1072,7,55))
         result=self.rating_fixture(page,{9:1},{9:[2]})
-        self.assertEqual(result["rating"],459)
+        self.assertEqual(result["rating"],471)
         self.assertGreaterEqual(result["se"],50)
         # FAILEDのみでも未判定にはせず、低めの推定＋大きな±を出す。
         result=self.rating_fixture(page,{9:1},{9:[1]})
-        self.assertEqual(result["rating"],325)
+        self.assertEqual(result["rating"],337)
         self.assertGreaterEqual(result["se"],50)
         # プレー済みが無ければ未判定。
         result=self.rating_fixture(page,{})
@@ -1111,7 +1111,7 @@ class GrowthTests(unittest.TestCase):
 
     def test_skill_model_probabilities_and_aeasy_only_player(self):
         page=self.page()
-        # 予測確率の定義: θはA-EASYが50%出る難度、安定はノマゲ予測50%。
+        # 予測確率の定義: θはA-EASYが50%出る難度。基準は挑戦45%/適正55%/安定45%。
         result=page.evaluate("""()=>{
           const probs={
             aeAtTheta:skillProb(1100,1100,2),
@@ -1152,10 +1152,10 @@ class GrowthTests(unittest.TestCase):
         self.assertEqual(result["diffs"]["fMinus"],{"d":575,"weight":0.5})
         # ゲージ挑戦率は易しい譜面から推定され、下限まで下がる。
         self.assertEqual(result["attempt"]["4"],0.05)
-        self.assertEqual(result["rating"],1117)
+        self.assertEqual(result["rating"],1129)
         self.assertEqual((result["proper"]["tier"],result["challenge"]["tier"],
-                          result["stable"]["tier"]),("地力D","地力C","地力E"))
-        self.assertGreaterEqual(result["stable"]["prob"],0.5)
+                          result["stable"]["tier"]),("地力C","地力C","地力E"))
+        self.assertGreaterEqual(result["stable"]["prob"],0.45)
 
     def test_skill_model_robust_to_casual_low_level_records(self):
         page=self.page()
@@ -1193,7 +1193,7 @@ class GrowthTests(unittest.TestCase):
           const after=run(rows);
           return {before,after};
         }""")
-        self.assertEqual(result["before"]["rating"],1117)
+        self.assertEqual(result["before"]["rating"],1129)
         self.assertLessEqual(
             abs(result["after"]["rating"]-result["before"]["rating"]),5)
         for key in ("proper","challenge","stable"):
