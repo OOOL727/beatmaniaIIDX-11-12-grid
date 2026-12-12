@@ -1538,6 +1538,15 @@ function drawMore(id, total, limit, onMore){
 // 適正より2帯下で約40）、log(BP+8) のずれを頑健（Huber）な
 // 疑似尤度で評価する。+8 のオフセットは、易しい譜面でBPが0付近に
 // 張り付く下限効果でθが引き下げられるのを防ぐため。
+// ただし典型BPは記録ランプ（挑んだゲージ）で条件付ける。
+// A-EASYゲージは落ちにくい分BPが嵩みやすく、HARD以上は
+// BPが少ない記録しか残らない。ランプを条件にしないと、
+// A-EASY中心のプレイヤーのBPが系統的に「多すぎる」と読まれ、
+// θを15〜25pt押し下げて適正が1帯下がる実例があった。
+// 係数はNORMAL記録を1として、A-EASY 1.7倍・EASY 1.3倍・
+// HARD 0.55倍など、ゲージごとのBPの出やすさの目安。
+// BP項の重みもランプ成否より弱く（0.5→0.3）し、BP記録が
+// 何百件あってもランプ情報が主になるようにする。
 // 同じFAILEDでもBPが少なければθに近く、A-EASYでもBPが多ければ
 // 余裕が少ない、という読み方になる。ただし適正から離れた下位帯のBPは
 // 「適当にやった記録」が支配的で典型BPがほぼ0になる分だけ罰則が
@@ -1571,7 +1580,11 @@ const SKILL_SCALE=30;                       // ロジスティックの傾き（
 const SKILL_TAU={2:0,3:25,4:50,5:100,6:150,7:200}; // ランプ閾値（pt）
 const SKILL_THRESHOLD_WEIGHT={3:0.6,4:0.6,5:0.5,6:0.4,7:0.3};
 const SKILL_ATTEMPT_DEFAULT={3:0.6,4:0.45,5:0.3,6:0.2,7:0.12};
-const SKILL_BP_WEIGHT=0.5;
+const SKILL_BP_WEIGHT=0.3;   // BPは補助。ランプ成否が主になる重み
+// 記録ランプ別の典型BP倍率（NORMAL=1）。A-EASYは落ちにくい分
+// BPが嵩み、HARD以上はBPの少ない記録しか残らないため、
+// ランプを条件にしないとA-EASY中心の人を過小評価する。
+const SKILL_BP_LAMP_FACTOR={1:1.5,2:1.7,3:1.3,4:1.0,5:0.55,6:0.3,7:0.1};
 const SKILL_LAPSE=0.02;         // A-EASY成否のラプス率（適当プレー等の混合）
 const SKILL_RATING_OFFSET=37;
 const SKILL_PROPER_PROB=0.55;   // 適正: A-EASY予測
@@ -1683,8 +1696,8 @@ function estimateSkillModelUncached(){
     lampGroups.set(lk,(lampGroups.get(lk)||0)+o.weight);
     if(o.bp!==null){
       const bin=Math.round(Math.log(o.bp+8)/0.1);
-      const bk=o.d+"|"+bin;
-      const g=bpGroups.get(bk)||{d:o.d,y:bin*0.1,weight:0};
+      const bk=o.d+"|"+o.rank+"|"+bin;
+      const g=bpGroups.get(bk)||{d:o.d,rank:o.rank,y:bin*0.1,weight:0};
       g.weight+=o.weight; bpGroups.set(bk,g);
     }
   }
@@ -1712,7 +1725,8 @@ function estimateSkillModelUncached(){
       }
     }
     if(useBp) for(const g of bpList){
-      const mu=Math.log(120*Math.exp(-0.011*(theta-g.d))+8);
+      const mu=Math.log(120*(SKILL_BP_LAMP_FACTOR[g.rank]??1)*
+        Math.exp(-0.011*(theta-g.d))+8);
       const diff=g.y-mu;
       // 典型よりBPが多い側は適当プレーの影響を受けやすいため、
       // 少ない側より罰則を弱くする（非対称Huber）。
@@ -1755,6 +1769,9 @@ function estimateSkillModelUncached(){
     attempt[k]=a; prev=a;
   }
   const theta=optimize(attempt);
+  // 診断用: BPを使わずランプ成否だけで推定したθ。BPが推定を
+  // どれだけ動かしたか（bpShift）を内訳に表示するために出す。
+  const thetaLamp=optimize(attempt,false);
   // 不確実さ: 曲率から標準誤差を求め、帯難度自体の誤差として
   // 12ptの下限を合成する。表示は5pt単位に丸める。
   const h=2;
@@ -1784,7 +1801,8 @@ function estimateSkillModelUncached(){
                  bpCount:rows.filter(o=>o.bp!==null).length};
   }
   return {
-    theta, rating:Math.round(theta+SKILL_RATING_OFFSET), se,
+    theta, thetaLamp, bpShift:theta-thetaLamp,
+    rating:Math.round(theta+SKILL_RATING_OFFSET), se,
     played:obs.length, bpCount:obs.filter(o=>o.bp!==null).length,
     attempt, byLevel, challenge, proper, stable,
     properLevel:proper?.lv ?? challenge?.lv ?? 9,
@@ -1921,8 +1939,8 @@ function ratingBreakdownHtml(sr){
     <summary style="cursor:pointer;font-weight:700">Ratingの内訳</summary>
     <div style="margin-top:.4em;line-height:1.75">
       ${basis}
-      <p>☆9〜☆12のプレー済み譜面（FAILED含む）のランプとBPから潜在実力θを推定し、Skill Rating＝θ＋25ptとしています。成功した譜面だけの平均ではないため、未プレーの多さや挑んだゲージの偏り（A-EASY中心など）で大きくはブレません。</p>
-      <p>θ <b>${Math.round(est.theta)}pt</b>（±${est.se}）→ Rating <b>${sr.rating}pt</b>。対象 ${est.played}譜面（BP記録 ${est.bpCount}譜面）。</p>
+      <p>☆9〜☆12のプレー済み譜面（FAILED含む）のランプとBPから潜在実力θを推定し、Skill Rating＝θ＋37ptとしています。成功した譜面だけの平均ではないため、未プレーの多さや挑んだゲージの偏り（A-EASY中心など）で大きくはブレません。BPの典型値は挑んだゲージで補正し、ランプ成否が主・BPは補助の重みにしています。</p>
+      <p>θ <b>${Math.round(est.theta)}pt</b>（±${est.se}）→ Rating <b>${sr.rating}pt</b>。対象 ${est.played}譜面（BP記録 ${est.bpCount}譜面）。ランプのみθ ${Math.round(est.thetaLamp)}pt、BP影響 ${est.bpShift>=0?"+":""}${Math.round(est.bpShift)}pt。</p>
       <div class="tblwrap"><table data-rating-role="levels">
         <thead><tr><th>レベル</th><th>対象譜面</th><th>BP記録</th></tr></thead>
         <tbody>${levelRows}</tbody>

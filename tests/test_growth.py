@@ -1142,6 +1142,7 @@ class GrowthTests(unittest.TestCase):
           const est=estimateSkillModel();
           skillRowsFor=keep;
           return {probs,diffs,rating:est.rating,attempt:est.attempt,
+                  thetaLamp:est.thetaLamp,bpShift:est.bpShift,
                   proper:est.proper,challenge:est.challenge,stable:est.stable};
         }""")
         self.assertAlmostEqual(result["probs"]["aeAtTheta"],0.5)
@@ -1152,9 +1153,14 @@ class GrowthTests(unittest.TestCase):
         self.assertEqual(result["diffs"]["fMinus"],{"d":575,"weight":0.5})
         # ゲージ挑戦率は易しい譜面から推定され、下限まで下がる。
         self.assertEqual(result["attempt"]["4"],0.05)
-        self.assertEqual(result["rating"],1129)
+        # BP典型値は記録ランプで条件付けるため、A-EASY中心でも
+        # BPが系統的に多い分でθが押し下げられない。
+        self.assertEqual(result["rating"],1145)
         self.assertEqual((result["proper"]["tier"],result["challenge"]["tier"],
-                          result["stable"]["tier"]),("地力C","地力C","地力E"))
+                          result["stable"]["tier"]),("地力B","地力B","地力D"))
+        # 内訳診断: ランプのみθとBP影響が出る。
+        self.assertIsNotNone(result["thetaLamp"])
+        self.assertAlmostEqual(result["bpShift"],9,delta=3)
         self.assertGreaterEqual(result["stable"]["prob"],0.45)
 
     def test_skill_model_robust_to_casual_low_level_records(self):
@@ -1193,7 +1199,7 @@ class GrowthTests(unittest.TestCase):
           const after=run(rows);
           return {before,after};
         }""")
-        self.assertEqual(result["before"]["rating"],1129)
+        self.assertEqual(result["before"]["rating"],1145)
         self.assertLessEqual(
             abs(result["after"]["rating"]-result["before"]["rating"]),5)
         for key in ("proper","challenge","stable"):
@@ -1201,10 +1207,46 @@ class GrowthTests(unittest.TestCase):
                 (result["after"][key]["lv"],result["after"][key]["tier"]),
                 (result["before"][key]["lv"],result["before"][key]["tier"]))
 
+    def test_skill_model_bp_conditioned_on_lamp(self):
+        page=self.page()
+        # A-EASY中心でBPが系統的に嵩む（典型の1.5倍）記録でも、
+        # 適正が1帯下がらないこと。ランプ条件付け前は
+        # Rating1114・適正地力D・挑戦地力Cまで落ちていた。
+        result=page.evaluate("""()=>{
+          const spec={'地力F':[40,35],'地力E':[38,50],'地力D':[34,70],
+                      '地力C':[28,95],'地力B':[20,140],'地力B+':[12,190],'地力A':[5,260]};
+          const run=bpMul=>{
+            const rows12=[],rows11=[];
+            for(const [tier,[clears,bp]] of Object.entries(spec)){
+              for(let i=0;i<40;i++)
+                rows12.push({tier,title:tier+i,rank:i<clears?2:1,
+                             bp:Math.round((bp+(i%5)*4)*bpMul)});
+            }
+            for(const tier of ['地力F','地力E','地力D']){
+              for(let i=0;i<40;i++)
+                rows11.push({tier,title:'11'+tier+i,rank:2,
+                             bp:Math.round((30+(i%5)*3)*bpMul)});
+            }
+            const keep=skillRowsFor;
+            skillRowsFor=lv=>lv===12?rows12:lv===11?rows11:[];
+            const est=estimateSkillModel();
+            skillRowsFor=keep;
+            return {rating:est.rating,proper:est.proper,challenge:est.challenge,
+                    stable:est.stable,bpShift:est.bpShift};
+          };
+          return {base:run(1),inflated:run(1.5)};
+        }""")
+        inflated=result["inflated"]
+        self.assertEqual(inflated["rating"],1132)
+        self.assertEqual((inflated["proper"]["tier"],inflated["challenge"]["tier"],
+                          inflated["stable"]["tier"]),("地力C","地力B","地力D"))
+        # BP嵩みでもRatingの落ち幅は1帯（25pt）未満に収まる。
+        self.assertLessEqual(result["base"]["rating"]-inflated["rating"],15)
+
     def test_skill_metrics_stay_close_for_sparse_hard_records(self):
         page=self.page()
-        # ユーザー型: ☆12適正C/挑戦Bだが未プレーが多い。
-        # 安定はノマゲ予測から地力Dと出て、適正から離れすぎないこと。
+        # ユーザー型: 未プレーが多いが適正付近の実績がある。
+        # 安定はノマゲ予測から出て、適正から離れすぎないこと。
         result=page.evaluate("""()=>{
           const keep={SCORE,LV,MODE,SOURCE10};
           SCORE={};
@@ -1250,9 +1292,9 @@ class GrowthTests(unittest.TestCase):
           ({SCORE,LV,MODE,SOURCE10}=keep);
           return out;
         }""")
-        self.assertEqual(result["metrics"],["☆12 地力C","☆12 地力B","地力D"])
+        self.assertEqual(result["metrics"],["☆12 地力B","☆12 地力B+","地力C"])
         self.assertTrue(any(n.startswith("ノマゲ予測") for n in result["notes"]))
-        self.assertEqual(result["anchor"],"地力C")
+        self.assertEqual(result["anchor"],"地力B")
 
 
 
