@@ -765,14 +765,14 @@ class GrowthTests(unittest.TestCase):
         page=self.page()
         # 少数データでも推定するが、不確実さ（±）が大きくなる。
         result=self.rating_fixture(page,{12:1,11:3,10:3},{12:[2],11:[7,2,2],10:[7,2,2]})
-        self.assertEqual((result["rating"],result["count"],result["se"]),(1052,7,50))
+        self.assertEqual((result["rating"],result["count"],result["se"]),(1060,7,55))
         result=self.rating_fixture(page,{9:1},{9:[2]})
-        self.assertEqual(result["rating"],458)
+        self.assertEqual(result["rating"],459)
         self.assertGreaterEqual(result["se"],50)
         # FAILEDのみでも未判定にはせず、低めの推定＋大きな±を出す。
         result=self.rating_fixture(page,{9:1},{9:[1]})
-        self.assertEqual(result["rating"],339)
-        self.assertEqual(result["se"],100)
+        self.assertEqual(result["rating"],325)
+        self.assertGreaterEqual(result["se"],50)
         # プレー済みが無ければ未判定。
         result=self.rating_fixture(page,{})
         self.assertIsNone(result["rating"])
@@ -1152,10 +1152,54 @@ class GrowthTests(unittest.TestCase):
         self.assertEqual(result["diffs"]["fMinus"],{"d":575,"weight":0.5})
         # ゲージ挑戦率は易しい譜面から推定され、下限まで下がる。
         self.assertEqual(result["attempt"]["4"],0.05)
-        self.assertEqual(result["rating"],1109)
+        self.assertEqual(result["rating"],1117)
         self.assertEqual((result["proper"]["tier"],result["challenge"]["tier"],
                           result["stable"]["tier"]),("地力D","地力C","地力E"))
         self.assertGreaterEqual(result["stable"]["prob"],0.5)
+
+    def test_skill_model_robust_to_casual_low_level_records(self):
+        page=self.page()
+        # 適正よりはるかに下（☆9・☆10）の適当プレー記録
+        # （BP90〜160、10% FAILED）を大量に足しても、
+        # Rating・適正・挑戦・安定がほぼ動かないこと。
+        # 旧モデルではRatingが1109→1048、適正が地力D→地力Fまで落ちた。
+        result=page.evaluate("""()=>{
+          const spec={'地力F':[40,35],'地力E':[38,50],'地力D':[34,70],
+                      '地力C':[28,95],'地力B':[20,140],'地力B+':[12,190],'地力A':[5,260]};
+          const rows12=[];
+          for(const [tier,[clears,bp]] of Object.entries(spec)){
+            for(let i=0;i<40;i++)
+              rows12.push({tier,title:tier+i,rank:i<clears?2:1,bp:bp+(i%5)*4});
+          }
+          const rows11=[];
+          for(const tier of ['地力F','地力E','地力D']){
+            for(let i=0;i<40;i++)
+              rows11.push({tier,title:'11'+tier+i,rank:2,bp:30+(i%5)*3});
+          }
+          const run=rows=>{
+            const keep=skillRowsFor;
+            skillRowsFor=lv=>rows[lv]||[];
+            const est=estimateSkillModel();
+            skillRowsFor=keep;
+            return {rating:est.rating,proper:est.proper,challenge:est.challenge,
+                    stable:est.stable};
+          };
+          const before=run({11:rows11,12:rows12});
+          const rows={9:[],10:[],11:rows11,12:rows12};
+          for(const lv of [9,10]) for(const tier of skillBandsFor(lv))
+            for(let i=0;i<60;i++)
+              rows[lv].push({tier,title:'c'+lv+tier+i,
+                             rank:i%10===0?1:2,bp:90+(i%8)*10});
+          const after=run(rows);
+          return {before,after};
+        }""")
+        self.assertEqual(result["before"]["rating"],1117)
+        self.assertLessEqual(
+            abs(result["after"]["rating"]-result["before"]["rating"]),5)
+        for key in ("proper","challenge","stable"):
+            self.assertEqual(
+                (result["after"][key]["lv"],result["after"][key]["tier"]),
+                (result["before"][key]["lv"],result["before"][key]["tier"]))
 
     def test_skill_metrics_stay_close_for_sparse_hard_records(self):
         page=self.page()

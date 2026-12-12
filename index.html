@@ -1527,7 +1527,11 @@ function drawMore(id, total, limit, onMore){
 //   P(記録が k 以上) = a_k * p_k
 // a_k は、十分易しい譜面（d <= θ-100）での到達割合からプレイヤーごとに
 // 推定する（易しい譜面では p_k がほぼ1なので、到達割合≒挑戦率）。
-// A-EASYの成否だけは全員が挑んだものとしてそのまま使う。
+// A-EASYの成否は全員が挑んだものとして使うが、適正よりはるかに下の帯は
+// 力を抜いてプレーした記録（たまのFAILEDや多いBP）が残りやすく、
+// それを実力の反証として強く読むとθを大きく過小評価する。そのため
+// A-EASY成否にはラプス率（実力と無関係に成否が決まる割合）を混ぜ、
+// 遠い下位帯のFAILED・遠い上位帯の偶発クリアの影響を頭打ちにする。
 //
 // BPは補助情報として使う。余裕 m = θ - d に対して典型BPを
 // 120 * exp(-0.011*m) とし（挑戦帯で約120、安定帯で約70、
@@ -1535,7 +1539,11 @@ function drawMore(id, total, limit, onMore){
 // 疑似尤度で評価する。+8 のオフセットは、易しい譜面でBPが0付近に
 // 張り付く下限効果でθが引き下げられるのを防ぐため。
 // 同じFAILEDでもBPが少なければθに近く、A-EASYでもBPが多ければ
-// 余裕が少ない、という読み方になる。
+// 余裕が少ない、という読み方になる。ただし適正から離れた下位帯のBPは
+// 「適当にやった記録」が支配的で典型BPがほぼ0になる分だけ罰則が
+// 累積するため、第1段階推定（ランプ成否のみ）で得たθ0から
+// 175pt（7帯）以上下の譜面ではBPの重みを距離で減衰させる。
+// 典型よりBPが多い側の罰則も、少ない側より弱くする（非対称化）。
 //
 // 個人差帯は対応する地力帯の難度で重み0.5、☆10のF-はFの25pt下で
 // 重み0.5。超個人差・未定・帯不明は難度軸に置けないため使わない。
@@ -1559,6 +1567,7 @@ const SKILL_TAU={2:0,3:25,4:50,5:100,6:150,7:200}; // ランプ閾値（pt）
 const SKILL_THRESHOLD_WEIGHT={3:0.6,4:0.6,5:0.5,6:0.4,7:0.3};
 const SKILL_ATTEMPT_DEFAULT={3:0.6,4:0.45,5:0.3,6:0.2,7:0.12};
 const SKILL_BP_WEIGHT=0.5;
+const SKILL_LAPSE=0.02;         // A-EASY成否のラプス率（適当プレー等の混合）
 const SKILL_RATING_OFFSET=25;
 const SKILL_PROPER_PROB=0.65;   // 適正: A-EASY予測
 const SKILL_CHALLENGE_PROB=0.50;// 挑戦: A-EASY予測
@@ -1654,7 +1663,9 @@ function estimateSkillModelUncached(){
   if(!obs.length) return null;
   const sortedD=obs.map(o=>o.d).sort((a,b)=>a-b);
   const priorMean=sortedD[Math.floor(sortedD.length/2)];
-  const priorSd=200;
+  // 事前分布は弱くする。易しい譜面を多く触っていると中央値が下へ寄り、
+  // 強すぎる事前分布はθを過小評価する方向に引くため。
+  const priorSd=300;
   // 触っていない難度より大きく上（下）へは外挿しない。易しい譜面の
   // 成功だけでは上限が決まらないため、プレー済み最高難度+50ptを
   // 超えた分と、最低難度-100ptを下回った分に強い罰則を付ける。
@@ -1676,12 +1687,14 @@ function estimateSkillModelUncached(){
     const [d,rank]=k.split("|").map(Number); return {d,rank,weight};
   });
   const bpList=[...bpGroups.values()];
-  const loglik=(theta,attempt)=>{
+  const loglik=(theta,attempt,useBp=true)=>{
     let ll=-0.5*((theta-priorMean)/priorSd)**2;
     if(theta>capHi) ll-=0.5*((theta-capHi)/30)**2;
     if(theta<capLo) ll-=0.5*((theta-capLo)/30)**2;
     for(const o of lampList){
-      const p2=skillProb(theta,o.d,2);
+      // ラプス混合: 適当プレー等で実力と無関係に成否が決まる割合。
+      // 遠い下位帯のFAILEDが強い反証にならないよう確率に床を作る。
+      const p2=SKILL_LAPSE/2+(1-SKILL_LAPSE)*skillProb(theta,o.d,2);
       ll+=o.weight*(o.rank>=2 ? Math.log(Math.max(p2,1e-12))
                                : Math.log(Math.max(1-p2,1e-12)));
       if(attempt){
@@ -1693,25 +1706,36 @@ function estimateSkillModelUncached(){
         }
       }
     }
-    for(const g of bpList){
+    if(useBp) for(const g of bpList){
       const mu=Math.log(120*Math.exp(-0.011*(theta-g.d))+8);
-      const z=(g.y-mu)/0.6;
-      ll+=g.weight*SKILL_BP_WEIGHT*
-        (Math.abs(z)<=1.5 ? -0.5*z*z : -1.5*Math.abs(z)+1.125);
+      const diff=g.y-mu;
+      // 典型よりBPが多い側は適当プレーの影響を受けやすいため、
+      // 少ない側より罰則を弱くする（非対称Huber）。
+      const sigma=diff>0 ? 0.75 : 0.6;
+      const c=diff>0 ? 1.25 : 1.5;
+      const z=diff/sigma;
+      ll+=g.weight*(g.factor??1)*SKILL_BP_WEIGHT*
+        (Math.abs(z)<=c ? -0.5*z*z : -c*Math.abs(z)+0.5*c*c);
     }
     return ll;
   };
-  const optimize=attempt=>{
+  const optimize=(attempt,useBp=true)=>{
     let lo=250,hi=1450;
     for(let i=0;i<34;i++){
       const m1=lo+(hi-lo)*0.382, m2=lo+(hi-lo)*0.618;
-      if(loglik(m1,attempt)<loglik(m2,attempt)) lo=m1; else hi=m2;
+      if(loglik(m1,attempt,useBp)<loglik(m2,attempt,useBp)) lo=m1; else hi=m2;
     }
     return (lo+hi)/2;
   };
-  // 第1段階: A-EASY成否とBPだけでθの当たりを付け、易しい譜面での
-  // 到達割合からゲージ挑戦率 a_k を推定する。
-  const theta0=optimize(null);
+  // 第1段階: A-EASY成否（ラプス混合）のみでθの当たりを付ける。
+  // BPは適正から離れた下位帯の適当な記録に汚染されるため、ここでは
+  // 使わず、θ0からの距離でBPの重みを決めてから本推定に入れる。
+  // 易しい譜面での到達割合からゲージ挑戦率 a_k も推定する。
+  const theta0=optimize(null,false);
+  for(const g of bpList){
+    const dist=theta0-g.d;
+    g.factor=dist<=175 ? 1 : Math.exp(-(((dist-175)/100)**2));
+  }
   const easy=obs.filter(o=>o.d<=theta0-100);
   const attempt={};
   let prev=0.9;
@@ -1732,7 +1756,9 @@ function estimateSkillModelUncached(){
   const curv=(loglik(theta+h,attempt)-2*loglik(theta,attempt)
               +loglik(theta-h,attempt))/(h*h);
   const seModel=curv<0 ? Math.sqrt(-1/curv) : 100;
-  const se=Math.min(100,Math.max(10,
+  // 対象譜面数が少ないときは曲率だけでは±が小さく出るため下限を付ける。
+  const seFloor=Math.round(60/Math.sqrt(obs.length)/5)*5;
+  const se=Math.min(100,Math.max(10,seFloor,
     Math.round(Math.sqrt(seModel*seModel+144)/5)*5));
   const axis=skillAxis().map(x=>({...x,d:ratingBase(x.lv,x.tier)}));
   const pick=(rank,prob)=>{
