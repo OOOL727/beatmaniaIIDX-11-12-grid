@@ -468,37 +468,8 @@ body{-webkit-text-size-adjust:100%;overscroll-behavior-y:contain}
   font-weight:700;
   text-align:right;
 }
-.skill-card-metrics{
-  display:grid;
-  grid-template-columns:repeat(3,minmax(0,1fr));
-  gap:.55em;
-  margin-top:.8em;
-}
-.skill-metric{
-  padding:.65em .7em;
-  border-radius:10px;
-  background:rgba(127,127,127,.08);
-  min-width:0;
-}
-.skill-metric-label{
-  font-size:.78em;
-  opacity:.7;
-  margin-bottom:.15em;
-}
-.skill-metric-note{
-  font-size:.72em;
-  opacity:.7;
-  margin-top:.2em;
-}
-.skill-metric-value{
-  font-weight:700;
-  white-space:nowrap;
-  overflow:hidden;
-  text-overflow:ellipsis;
-}
 @media(max-width:560px){
   .skill-card-rating{font-size:1.8em}
-  .skill-card-metrics{grid-template-columns:1fr}
   .skill-card-rank{text-align:left}
 }
 
@@ -527,12 +498,6 @@ body{-webkit-text-size-adjust:100%;overscroll-behavior-y:contain}
 .skill-card-rank.color-bp{background:rgba(160,135,255,.16); color:#ece4ff;}
 .skill-card-rank.color-am{background:rgba(215,125,255,.16); color:#f7deff;}
 .skill-card-rank.color-a{background:rgba(255,115,210,.16); color:#ffe1f6;}
-.skill-metric{
-  border:1px solid rgba(255,255,255,.08);
-}
-.skill-metric.proper{ background:linear-gradient(180deg, rgba(75,155,255,.16), rgba(75,155,255,.08)); }
-.skill-metric.challenge{ background:linear-gradient(180deg, rgba(255,190,80,.16), rgba(255,190,80,.08)); }
-.skill-metric.stable{ background:linear-gradient(180deg, rgba(80,220,160,.16), rgba(80,220,160,.08)); }
 
 .rating-gauge{
   border:1px solid rgba(255,255,255,.1);
@@ -649,6 +614,25 @@ body{-webkit-text-size-adjust:100%;overscroll-behavior-y:contain}
 .rating-band-breakdown{font-size:.78em;margin-top:.5em}
 .rating-band-breakdown summary{cursor:pointer}
 .rating-band-breakdown ul{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:.3em .8em;list-style:none;padding:0}
+.skill-zones{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:.55em;margin-top:.8em}
+.skill-zone{padding:.6em .7em;border-radius:10px;border:1px solid rgba(255,255,255,.08);min-width:0}
+.skill-zone.stable{background:linear-gradient(180deg,rgba(80,220,160,.16),rgba(80,220,160,.08))}
+.skill-zone.proper{background:linear-gradient(180deg,rgba(75,155,255,.18),rgba(75,155,255,.08))}
+.skill-zone.challenge{background:linear-gradient(180deg,rgba(255,190,80,.16),rgba(255,190,80,.08))}
+.skill-zone-label{font-size:.78em;opacity:.75;margin-bottom:.15em}
+.skill-zone-value{font-weight:800;overflow-wrap:anywhere}
+.skill-zone-note{font-size:.72em;opacity:.72;margin-top:.2em}
+.skill-probs{margin-top:.8em;display:grid;gap:.32em}
+.skill-probs-head{display:flex;justify-content:space-between;gap:1em;font-size:.78em;opacity:.78}
+.skill-prob-row{display:grid;grid-template-columns:6.8em 1fr 1fr;gap:.55em;align-items:center;font-size:.8em}
+.skill-prob-band{font-weight:700;white-space:nowrap}
+.skill-prob-band .zone-dot{display:inline-block;width:.55em;height:.55em;border-radius:50%;margin-right:.35em;background:#8fa3c4}
+.skill-prob-band .zone-dot.stable{background:#4fd69a}.skill-prob-band .zone-dot.proper{background:#5aa2ff}.skill-prob-band .zone-dot.challenge{background:#ffc45c}
+.skill-prob-bar{position:relative;height:1.25em;border-radius:999px;background:rgba(255,255,255,.07);overflow:hidden}
+.skill-prob-fill{position:absolute;inset:0 auto 0 0;background:rgba(122,240,255,.42)}
+.skill-prob-bar.normal .skill-prob-fill{background:rgba(80,220,160,.42)}
+.skill-prob-text{position:relative;z-index:1;display:block;text-align:center;line-height:1.25em;font-size:.82em}
+@media(max-width:560px){.skill-zones{grid-template-columns:1fr}.skill-prob-row{grid-template-columns:5.9em 1fr 1fr;gap:.4em}}
 
 </style>
 </head>
@@ -1047,7 +1031,7 @@ function bandBpSeriesAll(){
       .map(s=>({...s, label:`☆${lv} ${s.tier}`})));
 }
 
-// サマリー判定の範囲は「適正帯の前後8帯」。
+// サマリー判定の範囲は「適正圏中心の前後8帯」。
 // 適正よりはるかに下の帯は、力を抜いてプレーした記録などでBPが
 // 高く出て推移を歪めるため、判定から外す。8帯はおおむね半レベル分で、
 // 適正付近でBPが増え始める区間を捉えつつ遠い下位帯を除ける幅。
@@ -1056,33 +1040,32 @@ function bandBpSeriesAll(){
 const BP_JUDGE_HALF=8;
 const BP_JUDGE_EXCLUDE=new Set(["超個人差","HARD地雷"]);
 
-// 潜在実力モデル（estimateSkillModel）から適正帯を取り、
+// 潜在実力モデル（estimateSkillModel）から適正圏中心のアンカーを取り、
 // Skill Ratingも併記用に添える。判定できない場合は null。
 // NORMAL/HARD・表示レベルには連動しない（基準表は固定のため）。
 function properSkillInfo(){
   if(!Object.keys(SCORE).length) return null;
   const est=estimateSkillModel();
-  if(!est || !est.proper) return null;
-  const proper=est.proper.lv, band=est.proper.tier, boundary=est.boundary;
-  // 境界層は☆11上位が現在地。アンカーは☆11の適正帯に置き、
-  // 前後8帯で☆12下位まで自然に含める。
+  if(!est || !est.anchor) return null;
+  const proper=est.anchor.lv, band=est.anchor.tier, boundary=est.boundary;
+  // アンカーは適正圏の中心付近の帯。前後8帯の判定範囲が
+  // 適正圏とその上下を自然に含む。
   const anchorLv=proper;
   let anchorTier=band;
   if(anchorLv===10 && SOURCE10!=="kosho"){
-    // 適正帯は胡椒氏版の帯名。NASK氏版表示では難度0〜10+へ比例対応させる。
+    // アンカー帯は胡椒氏版の帯名。NASK氏版表示では難度0〜10+へ比例対応させる。
     const bands=skillBandsFor(10);
     const order=BP_CHART_ORDER["10nask"].filter(t=>t.startsWith("難度"));
     const i=bands.indexOf(band);
     if(i>=0) anchorTier=order[Math.round(i/(bands.length-1)*(order.length-1))];
   }
   return {proper, band, boundary, anchorLv, anchorTier,
-          label: boundary ? `☆11上位～☆12下位（☆11 ${band}付近）`
-                          : `☆${proper} ${band}付近`,
+          label: `☆${proper} ${band}付近`,
           ratingText: `Skill Rating ${est.rating}`};
 }
 
 // サマリー判定に使う帯の集合を決める。範囲は全難易度軸上の
-// 「適正帯の前後8帯」で定義し、表示中レベル表示ではその交わりを使う
+// 「適正圏中心の前後8帯」で定義し、表示中レベル表示ではその交わりを使う
 // （どちらの表示でも同じ考え方）。範囲内にプレー率40%以上の判定可能な
 // 帯が2つ未満なら、4帯ずつ段階的に広げる。適正が判定できない場合は
 // 従来どおり全帯（超個人差等も含む）で判定する。
@@ -1236,7 +1219,7 @@ function renderBpChart(all){
     + `点の大きさはBP記録譜面数。調整平均BPは上下10%除外平均（9件以下は除外なし）。`
     + `欠測は線をつながず、「未定」は除外。`
     + (judge.info
-        ? `判定は適正帯の前後${BP_JUDGE_HALF}帯・プレー率40%以上の帯のみ`
+        ? `判定は適正圏中心の前後${BP_JUDGE_HALF}帯・プレー率40%以上の帯のみ`
           + `（「超個人差」「HARD地雷」は判定外、点・線は表示）。適正から離れた帯は判定外。`
         : ``)
     + (allScope ? `☆10は現在の出典、NORMAL/HARDは現在の表に連動（☆9はNORMAL帯）。` : "")
@@ -1506,7 +1489,7 @@ function drawMore(id, total, limit, onMore){
   });
 }
 
-// 潜在実力θの推定（Skill Rating・適正・挑戦・安定の共通基盤）。
+// 潜在実力θの推定（Skill Rating・各ゾーン・予測確率の共通基盤）。
 //
 // 旧方式は「適正☆の上位40譜面平均＋下位☆Bonus」で、成功した譜面だけを
 // 数える選択バイアスが大きく、安定も実測ノマゲ率の閾値判定だったため、
@@ -1520,13 +1503,13 @@ function drawMore(id, total, limit, onMore){
 // つまり θ は「A-EASYが50%出る難度」で、帯が1段上がると確率は
 // おおむね 50%→30% 程度に下がる傾きにしている。
 //
-// ただし記録ランプは「挑んだゲージ」で頭打ちになる。A-EASYしか
-// 触っていない人の A-EASY ランプを「EASYに届かなかった」と読むと
-// 実力を大きく過小評価する。そのため EASY以上の各閾値は
-// 「挑戦率 a_k で挑み、挑めば確率 p_k で届く」打ち切りとして扱う:
-//   P(記録が k 以上) = a_k * p_k
-// a_k は、十分易しい譜面（d <= θ-100）での到達割合からプレイヤーごとに
-// 推定する（易しい譜面では p_k がほぼ1なので、到達割合≒挑戦率）。
+// ただし記録ランプは「挑んだゲージ」で頭打ちになり、ゲージ選択は
+// 譜面難度でも変わる（易しい譜面ではHARD、適正付近ではA-EASY等）。
+// そのためEASY以上のランプは「届いた」という正の証拠としてだけ使い、
+// 届いていない記録を反証にしない。以前は易しい譜面から推定した
+// ゲージ挑戦率を全難度に一律に掛けて未到達も罰していたが、合成
+// プロファイルでは触り方によらずθを25〜40pt過小評価した。正の証拠
+// のみに変えると、同じ生成条件で偏りはおおむね±10pt以内に収まる。
 // A-EASYの成否は全員が挑んだものとして使うが、適正よりはるかに下の帯は
 // 力を抜いてプレーした記録（たまのFAILEDや多いBP）が残りやすく、
 // それを実力の反証として強く読むとθを大きく過小評価する。そのため
@@ -1560,36 +1543,31 @@ function drawMore(id, total, limit, onMore){
 // 事前分布はプレー済み譜面の難度中央値を中心とする弱い正規分布で、
 // 少数データで跳ねないようにする。
 //
-// Skill Rating = θ + 37。挑戦基準（A-EASY予測45%の難度 θ+6pt）から
-// 約1.25帯上に置く校正定数で、従来スケール（☆12下位入口≈1000、
-// 1帯25pt）と体感に合わせている。θ自体の推定は変えず、
-// 基準の緩和（下記）と合わせて半帯程度の上乗せになる。
-// 上位40譜面平均だった旧方式より、高ランプが多い人では低く出る。
+// Skill Rating = θそのもの（A-EASYが50%出る難度）。以前はθ+37ptと
+// していたが、「B相当」のRatingと適正Dのような単一帯表示が2帯離れて
+// 見える原因になったため、オフセットを廃止して現在地・ゾーン・
+// Rating Mapの位置を同じ物差しに揃えた。
 //
-// 適正・挑戦・安定は同じθからの予測確率で定義する:
-//   挑戦 = A-EASY予測45%以上の最も高い帯
-//   適正 = A-EASY予測55%以上の最も高い帯（半分強通る帯）
-//   安定 = NORMAL予測45%以上の最も高い帯
-// 当初は挑戦50%／適正65%／安定50%だったが、体感より低く出たため
-// 半帯程度緩めた。安定の難度上限は θ-44pt、適正は θ-6pt、
-// 挑戦は θ+6pt で、順序は定義上つねに保たれる。
-// 安定はノマゲ基準のまま、実測率ではなくモデル予測で出すため、
-// NORMALをほとんど触っていなくてもブレない。定義上つねに
-// 安定 ≦ 適正 ≦ 挑戦 になり、距離も自然に収まる（丸めは不要）。
+// 現在地は単一の安定／適正／挑戦帯ではなく、連続したゾーンで示す:
+//   安定圏 = NORMAL予測45%以上（難度 θ-44pt以下）
+//   適正圏 = 安定圏より上でA-EASY予測45%以上（θ+6pt以下）
+//   挑戦圏 = 適正圏より上でA-EASY予測20%以上（θ+42pt以下）
+// 帯は中心難度が入るゾーンへ割り当て、現在地付近の帯ごとに
+// A-EASY／NORMAL予測確率も併記する。実力は帯境界で急に変わらない
+// ため、範囲と確率の勾配で見せる方が実態に合う。
 const SKILL_SCALE=30;                       // ロジスティックの傾き（pt）
 const SKILL_TAU={2:0,3:25,4:50,5:100,6:150,7:200}; // ランプ閾値（pt）
 const SKILL_THRESHOLD_WEIGHT={3:0.6,4:0.6,5:0.5,6:0.4,7:0.3};
-const SKILL_ATTEMPT_DEFAULT={3:0.6,4:0.45,5:0.3,6:0.2,7:0.12};
 const SKILL_BP_WEIGHT=0.3;   // BPは補助。ランプ成否が主になる重み
 // 記録ランプ別の典型BP倍率（NORMAL=1）。A-EASYは落ちにくい分
 // BPが嵩み、HARD以上はBPの少ない記録しか残らないため、
 // ランプを条件にしないとA-EASY中心の人を過小評価する。
 const SKILL_BP_LAMP_FACTOR={1:1.5,2:1.7,3:1.3,4:1.0,5:0.55,6:0.3,7:0.1};
 const SKILL_LAPSE=0.02;         // A-EASY成否のラプス率（適当プレー等の混合）
-const SKILL_RATING_OFFSET=37;
-const SKILL_PROPER_PROB=0.55;   // 適正: A-EASY予測
-const SKILL_CHALLENGE_PROB=0.45;// 挑戦: A-EASY予測
-const SKILL_STABLE_PROB=0.45;   // 安定: NORMAL予測
+const SKILL_RATING_OFFSET=0;    // Rating = θ（現在地と同じ物差し）
+const SKILL_ZONE_STABLE_NORMAL_PROB=0.45; // 安定圏: NORMAL予測
+const SKILL_ZONE_PROPER_AE_PROB=0.45;     // 適正圏の上端: A-EASY予測
+const SKILL_ZONE_CHALLENGE_AE_PROB=0.20;  // 挑戦圏の上端: A-EASY予測
 
 function skillBandsFor(lv){
   if(lv===9) return ["F","E","D","C","B","B+","A","A+"];
@@ -1611,7 +1589,7 @@ function skillRowsFor(lv){
     return {tier:nt,title,rank:sc?sc.rank:0,bp:sc?sc.bp:null};
   });
 }
-// 適正・挑戦・安定の順序と距離を揃えるための全レベル共通の帯軸（易→難）。
+// ゾーン判定のための全レベル共通の帯軸（易→難）。
 function skillAxis(){
   return [9,10,11,12].flatMap(lv=>
     skillBandsFor(lv).map(tier=>({lv,tier})));
@@ -1652,6 +1630,47 @@ function skillLogistic(x){
 // 難度dの譜面でランプrank以上になる予測確率。
 function skillProb(theta,d,rank){
   return skillLogistic((theta-d-SKILL_TAU[rank])/SKILL_SCALE);
+}
+// θから安定圏・適正圏・挑戦圏を作る。境界は予測確率で決め、
+// 帯は中心難度が入るゾーンへ割り当てる。proper/challenge/stable の
+// 単一帯フィールドは互換用に各ゾーンの上端を指す。
+function skillZonesForTheta(theta){
+  const axis=skillAxis().map(x=>{
+    const d=ratingBase(x.lv,x.tier);
+    return {...x,d,aeProb:skillProb(theta,d,2),
+            normalProb:skillProb(theta,d,4)};
+  });
+  const classify=x=>x.normalProb>=SKILL_ZONE_STABLE_NORMAL_PROB ? "stable"
+    : x.aeProb>=SKILL_ZONE_PROPER_AE_PROB ? "proper"
+    : x.aeProb>=SKILL_ZONE_CHALLENGE_AE_PROB ? "challenge" : "beyond";
+  const makeZone=name=>{
+    const bands=axis.filter(x=>classify(x)===name);
+    return {name,bands,lower:bands[0]||null,
+            upper:bands[bands.length-1]||null};
+  };
+  const stable=makeZone("stable"), proper=makeZone("proper"),
+        challenge=makeZone("challenge");
+  // BPグラフ等のアンカーは適正圏の中心付近（θ-19pt）に最も近い帯。
+  // 適正圏はおおむねθ-44〜θ+6ptで、その中央が現在地の目安になる。
+  const anchor=axis.reduce((best,x)=>
+    Math.abs(x.d-(theta-19))<Math.abs(best.d-(theta-19)) ? x : best,axis[0]);
+  const bandProbs=axis.filter(x=>Math.abs(x.d-theta)<=75)
+    .map(x=>({...x,zone:classify(x)}));
+  const properLevels=new Set(proper.bands.map(x=>x.lv));
+  return {stable,proper,challenge,anchor,bandProbs,
+          boundary:properLevels.size>1 ||
+            (anchor.lv===11 && proper.upper?.lv===12)};
+}
+function skillZoneLabel(zone,openLow=false,openHigh=false){
+  if(!zone || !zone.bands.length) return "―";
+  const fmt=x=>`☆${x.lv} ${x.tier}`;
+  const low=zone.lower, high=zone.upper;
+  if(openLow && openHigh) return `${fmt(high)}付近`;
+  if(openLow) return `〜${fmt(high)}`;
+  if(openHigh) return `${fmt(low)}〜`;
+  if(low.lv===high.lv && low.tier===high.tier) return fmt(low);
+  if(low.lv===high.lv) return `☆${low.lv} ${low.tier}〜${high.tier}`;
+  return `${fmt(low)}〜${fmt(high)}`;
 }
 function skillObservations(){
   const obs=[];
@@ -1705,7 +1724,7 @@ function estimateSkillModelUncached(){
     const [d,rank]=k.split("|").map(Number); return {d,rank,weight};
   });
   const bpList=[...bpGroups.values()];
-  const loglik=(theta,attempt,useBp=true)=>{
+  const loglik=(theta,useHigher=true,useBp=true)=>{
     let ll=-0.5*((theta-priorMean)/priorSd)**2;
     if(theta>capHi) ll-=0.5*((theta-capHi)/30)**2;
     if(theta<capLo) ll-=0.5*((theta-capLo)/30)**2;
@@ -1715,12 +1734,14 @@ function estimateSkillModelUncached(){
       const p2=SKILL_LAPSE/2+(1-SKILL_LAPSE)*skillProb(theta,o.d,2);
       ll+=o.weight*(o.rank>=2 ? Math.log(Math.max(p2,1e-12))
                                : Math.log(Math.max(1-p2,1e-12)));
-      if(attempt){
-        for(let k=3;k<=7;k++){
-          const q=attempt[k]*skillProb(theta,o.d,k);
-          ll+=o.weight*SKILL_THRESHOLD_WEIGHT[k]*
-            (o.rank>=k ? Math.log(Math.max(q,1e-12))
-                       : Math.log(Math.max(1-q,1e-12)));
+      if(useHigher){
+        // EASY以上は正の証拠のみ。未到達はゲージ未選択の可能性が
+        // 高く、難度で変わる選択を一律に罰するとθを過小評価する。
+        if(o.rank>=3){
+          // 累積閾値を全部数えると1譜面の証拠を重複計算するため、
+          // 記録ランプそのものの閾値だけを使う。
+          ll+=o.weight*SKILL_THRESHOLD_WEIGHT[o.rank]*
+            Math.log(Math.max(skillProb(theta,o.d,o.rank),1e-12));
         }
       }
     }
@@ -1738,62 +1759,40 @@ function estimateSkillModelUncached(){
     }
     return ll;
   };
-  const optimize=(attempt,useBp=true)=>{
+  const optimize=(useHigher=true,useBp=true)=>{
     let lo=250,hi=1450;
     for(let i=0;i<34;i++){
       const m1=lo+(hi-lo)*0.382, m2=lo+(hi-lo)*0.618;
-      if(loglik(m1,attempt,useBp)<loglik(m2,attempt,useBp)) lo=m1; else hi=m2;
+      if(loglik(m1,useHigher,useBp)<loglik(m2,useHigher,useBp)) lo=m1; else hi=m2;
     }
     return (lo+hi)/2;
   };
   // 第1段階: A-EASY成否（ラプス混合）のみでθの当たりを付ける。
   // BPは適正から離れた下位帯の適当な記録に汚染されるため、ここでは
   // 使わず、θ0からの距離でBPの重みを決めてから本推定に入れる。
-  // 易しい譜面での到達割合からゲージ挑戦率 a_k も推定する。
-  const theta0=optimize(null,false);
+  const theta0=optimize(false,false);
   for(const g of bpList){
     const dist=theta0-g.d;
     g.factor=dist<=175 ? 1 : Math.exp(-(((dist-175)/100)**2));
   }
-  const easy=obs.filter(o=>o.d<=theta0-100);
-  const attempt={};
-  let prev=0.9;
-  for(let k=3;k<=7;k++){
-    let a=SKILL_ATTEMPT_DEFAULT[k];
-    if(easy.length>=20){
-      const share=easy.filter(o=>o.rank>=k).length/easy.length;
-      const avgP=easy.reduce((s,o)=>s+skillProb(theta0,o.d,k),0)/easy.length;
-      a=share/Math.max(avgP,0.2);
-    }
-    a=Math.min(prev,Math.max(0.05,Math.min(0.9,a)));
-    attempt[k]=a; prev=a;
-  }
-  const theta=optimize(attempt);
+  const theta=optimize(true,true);
   // 診断用: BPを使わずランプ成否だけで推定したθ。BPが推定を
   // どれだけ動かしたか（bpShift）を内訳に表示するために出す。
-  const thetaLamp=optimize(attempt,false);
+  const thetaLamp=optimize(true,false);
   // 不確実さ: 曲率から標準誤差を求め、帯難度自体の誤差として
   // 12ptの下限を合成する。表示は5pt単位に丸める。
   const h=2;
-  const curv=(loglik(theta+h,attempt)-2*loglik(theta,attempt)
-              +loglik(theta-h,attempt))/(h*h);
+  const curv=(loglik(theta+h)-2*loglik(theta)
+              +loglik(theta-h))/(h*h);
   const seModel=curv<0 ? Math.sqrt(-1/curv) : 100;
   // 対象譜面数が少ないときは曲率だけでは±が小さく出るため下限を付ける。
   const seFloor=Math.round(60/Math.sqrt(obs.length)/5)*5;
   const se=Math.min(100,Math.max(10,seFloor,
     Math.round(Math.sqrt(seModel*seModel+144)/5)*5));
-  const axis=skillAxis().map(x=>({...x,d:ratingBase(x.lv,x.tier)}));
-  const pick=(rank,prob)=>{
-    let best=null;
-    for(const x of axis){
-      const p=skillProb(theta,x.d,rank);
-      if(p>=prob) best={...x,prob:p};
-    }
-    return best;
-  };
-  const challenge=pick(2,SKILL_CHALLENGE_PROB);
-  const proper=pick(2,SKILL_PROPER_PROB);
-  const stable=pick(4,SKILL_STABLE_PROB);
+  const zones=skillZonesForTheta(theta);
+  const challenge=zones.challenge.upper;
+  const proper=zones.proper.upper;
+  const stable=zones.stable.upper;
   const byLevel={};
   for(const lv of [9,10,11,12]){
     const rows=obs.filter(o=>o.lv===lv);
@@ -1804,9 +1803,10 @@ function estimateSkillModelUncached(){
     theta, thetaLamp, bpShift:theta-thetaLamp,
     rating:Math.round(theta+SKILL_RATING_OFFSET), se,
     played:obs.length, bpCount:obs.filter(o=>o.bp!==null).length,
-    attempt, byLevel, challenge, proper, stable,
-    properLevel:proper?.lv ?? challenge?.lv ?? 9,
-    boundary:!!(proper && challenge && proper.lv===11 && challenge.lv===12)
+    byLevel, challenge, proper, stable, zones,
+    bandProbs:zones.bandProbs, anchor:zones.anchor,
+    properLevel:zones.anchor.lv,
+    boundary:zones.boundary
   };
 }
 function calculateSkillRating(){
@@ -1816,10 +1816,6 @@ function calculateSkillRating(){
           count:est.played,bpCount:est.bpCount,
           proper:est.properLevel,model:est};
 }
-function ratingLampName(rank){
-  return ({2:"A-EASY",3:"EASY",4:"NORMAL",5:"HARD",6:"EX-HARD",7:"FC"})[rank] || "";
-}
-
 function ratingLevel(r){
   return [12,11,10,9].find(lv=>r>=ratingBase(lv,skillBandsFor(lv)[0])) ?? 9;
 }
@@ -1887,14 +1883,27 @@ function ratingGaugeHtml(sr,boundary=false){
       <span class="rating-chip">±${sr.se}</span>
       <span class="rating-chip">対象 ${sr.count}譜面</span>
     </div>
-    <p class="rating-gauge-note">潜在実力の推定値です。帯の区切りは1帯25ptで、適正・挑戦・安定も同じ推定から出しています。${levels.length>1?"レベルをまたぐため、関連する2つのMapを表示しています。":""}</p>
+    <p class="rating-gauge-note">Ratingは現在地θそのものです。帯の区切りは1帯25ptで、下のゾーンと予測確率も同じ推定から出しています。${levels.length>1?"レベルをまたぐため、関連する2つのMapを表示しています。":""}</p>
   </div>`;
 }
 
-function skillCardHtml(sr, properText, band, challengeText, stableText, boundary, notes={}){
+function skillCardHtml(sr,boundary=false){
   if(!sr || sr.rating===null) return "";
   const label=ratingLabel(sr.rating);
-  const properLabel=boundary ? properText : `${properText} ${band}`;
+  const zones=sr.model?.zones || skillZonesForTheta(sr.theta ?? sr.rating);
+  const pct=p=>`${Math.round(p*100)}%`;
+  const zoneHtml=(name,title,note,openLow=false,openHigh=false)=>`
+      <div class="skill-zone ${name}">
+        <div class="skill-zone-label">${title}</div>
+        <div class="skill-zone-value">${esc(skillZoneLabel(zones[name],openLow,openHigh))}</div>
+        <div class="skill-zone-note">${note}</div>
+      </div>`;
+  const probRows=zones.bandProbs.map(x=>`
+      <div class="skill-prob-row" data-zone="${x.zone}">
+        <span class="skill-prob-band"><i class="zone-dot ${x.zone}"></i>☆${x.lv} ${esc(x.tier)}</span>
+        <span class="skill-prob-bar ae"><i class="skill-prob-fill" style="width:${pct(x.aeProb)}"></i><span class="skill-prob-text">A-EASY ${pct(x.aeProb)}</span></span>
+        <span class="skill-prob-bar normal"><i class="skill-prob-fill" style="width:${pct(x.normalProb)}"></i><span class="skill-prob-text">ノマゲ ${pct(x.normalProb)}</span></span>
+      </div>`).join("");
   return `<div class="skill-card">
     <div class="skill-card-top">
       <div>
@@ -1904,22 +1913,14 @@ function skillCardHtml(sr, properText, band, challengeText, stableText, boundary
       <div class="skill-card-rank color-${ratingBandFor(sr.rating).color}">${label}相当</div>
     </div>
     ${ratingGaugeHtml(sr,boundary)}
-    <div class="skill-card-metrics">
-      <div class="skill-metric proper">
-        <div class="skill-metric-label">適正</div>
-        <div class="skill-metric-value">${properLabel}</div>
-        ${notes.proper?`<div class="skill-metric-note">${notes.proper}</div>`:""}
-      </div>
-      <div class="skill-metric challenge">
-        <div class="skill-metric-label">挑戦</div>
-        <div class="skill-metric-value">${challengeText}</div>
-        ${notes.challenge?`<div class="skill-metric-note">${notes.challenge}</div>`:""}
-      </div>
-      <div class="skill-metric stable">
-        <div class="skill-metric-label">安定</div>
-        <div class="skill-metric-value">${stableText}</div>
-        ${notes.stable?`<div class="skill-metric-note">${notes.stable}</div>`:""}
-      </div>
+    <div class="skill-zones" aria-label="安定圏・適正圏・挑戦圏">
+      ${zoneHtml("stable","安定圏","ノマゲ予測45%以上",true)}
+      ${zoneHtml("proper","適正圏","A-EASY予測45%以上")}
+      ${zoneHtml("challenge","挑戦圏","A-EASY予測20%以上")}
+    </div>
+    <div class="skill-probs" aria-label="現在地付近の帯別予測確率">
+      <div class="skill-probs-head"><span>現在地付近の予測</span><span>帯が上がるほど緩やかに下がります</span></div>
+      ${probRows}
     </div>
   </div>`;
 }
@@ -1929,24 +1930,19 @@ function ratingBreakdownHtml(sr){
   const basis=`<p>基準表：☆9・☆10は胡椒氏版NORMAL、☆11・☆12もNORMAL表。画面で選択中の出典・NORMAL/HARDとは独立しています。超個人差・未定は対象外、個人差帯は半分の重みで使います。</p>`;
   if(sr.rating===null || !sr.model) return `<details id="ratingBreakdown" style="margin:.45em 0"><summary style="cursor:pointer;font-weight:700">Ratingの内訳</summary>${basis}<p>未判定：対象表でプレー済みの譜面がありません。</p></details>`;
   const est=sr.model;
-  const pct=p=>`${Math.round(p*100)}%`;
-  const bandText=b=>b?`☆${b.lv} ${b.tier}`:"未到達";
   const levelRows=[9,10,11,12].map(lv=>
     `<tr><td>☆${lv}</td><td>${est.byLevel[lv].played}</td><td>${est.byLevel[lv].bpCount}</td></tr>`).join("");
-  const attemptText=[3,4,5,6,7].map(k=>
-    `${ratingLampName(k)} ${pct(est.attempt[k])}`).join(" / ");
   return `<details id="ratingBreakdown" style="margin:.45em 0">
     <summary style="cursor:pointer;font-weight:700">Ratingの内訳</summary>
     <div style="margin-top:.4em;line-height:1.75">
       ${basis}
-      <p>☆9〜☆12のプレー済み譜面（FAILED含む）のランプとBPから潜在実力θを推定し、Skill Rating＝θ＋37ptとしています。成功した譜面だけの平均ではないため、未プレーの多さや挑んだゲージの偏り（A-EASY中心など）で大きくはブレません。BPの典型値は挑んだゲージで補正し、ランプ成否が主・BPは補助の重みにしています。</p>
+      <p>☆9〜☆12のプレー済み譜面（FAILED含む）のランプとBPから潜在実力θを推定し、Skill Rating＝θそのものとしています。成功した譜面だけの平均ではないため、未プレーの多さや挑んだゲージの偏り（A-EASY中心など）で大きくはブレません。EASY以上のランプは届いた場合だけ正の証拠として使い、届いていない記録はゲージ未選択の可能性があるため反証にしません。BPの典型値は挑んだゲージで補正し、ランプ成否が主・BPは補助の重みにしています。</p>
       <p>θ <b>${Math.round(est.theta)}pt</b>（±${est.se}）→ Rating <b>${sr.rating}pt</b>。対象 ${est.played}譜面（BP記録 ${est.bpCount}譜面）。ランプのみθ ${Math.round(est.thetaLamp)}pt、BP影響 ${est.bpShift>=0?"+":""}${Math.round(est.bpShift)}pt。</p>
       <div class="tblwrap"><table data-rating-role="levels">
         <thead><tr><th>レベル</th><th>対象譜面</th><th>BP記録</th></tr></thead>
         <tbody>${levelRows}</tbody>
       </table></div>
-      <p>挑戦 ${bandText(est.challenge)}（A-EASY予測${est.challenge?pct(est.challenge.prob):"-"}）／適正 ${bandText(est.proper)}（A-EASY予測${est.proper?pct(est.proper.prob):"-"}）／安定 ${bandText(est.stable)}（ノマゲ予測${est.stable?pct(est.stable.prob):"-"}）。</p>
-      <p>ゲージ挑戦率の推定：${attemptText}。記録ランプが挑んだゲージで頭打ちになる分を補正しています。</p>
+      <p>安定圏 ${esc(skillZoneLabel(est.zones.stable,true))}（ノマゲ予測45%以上）／適正圏 ${esc(skillZoneLabel(est.zones.proper))}（A-EASY予測45%以上）／挑戦圏 ${esc(skillZoneLabel(est.zones.challenge))}（A-EASY予測20%以上）。単一帯ではなく範囲で示し、カードの帯別バーで確率の勾配を確認できます。</p>
     </div>
   </details>`;
 }
@@ -1987,30 +1983,17 @@ function renderOverallSkill(){
   }
 
   const proper=est.properLevel, boundary=est.boundary;
-  const band=est.proper?.tier ?? skillBandsFor(proper)[0];
-  const pct=p=>`${Math.round(p*100)}%`;
-  const properText=boundary ? `☆11上位 ～ ☆12下位` : `☆${proper}`;
-  const challengeText=est.challenge
-    ? `☆${est.challenge.lv} ${est.challenge.tier}` : "未到達";
-  const stableText=est.stable
-    ? (est.stable.lv===proper && !boundary ? est.stable.tier
-                                           : `☆${est.stable.lv} ${est.stable.tier}`)
-    : "未到達";
-  const notes={
-    proper: est.proper ? `A-EASY予測${pct(est.proper.prob)}` : "",
-    challenge: est.challenge ? `A-EASY予測${pct(est.challenge.prob)}` : "",
-    stable: est.stable ? `ノマゲ予測${pct(est.stable.prob)}` : ""
-  };
-  const skillCard=skillCardHtml(sr, properText, band, challengeText, stableText, boundary, notes);
+  const band=est.anchor.tier;
+  const skillCard=skillCardHtml(sr,boundary);
 
   // 適正より下はランプ更新の推奨対象。
   const rec=[];
   if(boundary){
-    rec.push(`☆12：下位帯へ挑戦`);
-    rec.push(`☆11：上位帯を継続攻略`);
+    rec.push(`☆12：適正圏〜挑戦圏を攻略`);
+    rec.push(`☆11：適正圏を継続攻略`);
   }else{
     if(proper+1<=12) rec.push(`☆${proper+1}：挑戦枠`);
-    rec.push(`☆${proper}：適正（${band} 前後を攻略）`);
+    rec.push(`☆${proper}：適正圏（${skillZoneLabel(est.zones.proper)}）を攻略`);
   }
   for(let lv=proper-1;lv>=9;lv--){
     if(boundary && lv===11) continue;
@@ -2037,7 +2020,7 @@ function renderOverallSkill(){
       <div style="margin-top:.4em;line-height:1.75">${rec.join("<br>")}</div>
     </details>
     ${auditText}
-    <div style="opacity:.7;font-size:.86em;margin-top:.55em">Rating・適正・挑戦・安定は、プレー済み譜面のランプとBPから推定した潜在実力の目安です。</div>`;
+    <div style="opacity:.7;font-size:.86em;margin-top:.55em">Ratingと安定圏・適正圏・挑戦圏は、プレー済み譜面のランプとBPから推定した潜在実力の目安です。</div>`;
 }
 
 function render(){

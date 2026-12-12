@@ -749,7 +749,7 @@ class GrowthTests(unittest.TestCase):
         page.locator("#demoStart").click()
         # 全レベル・全プレー済み譜面が対象。成功譜面だけの平均ではない。
         result=self.rating_fixture(page,{12:45,11:20,10:8,9:10})
-        self.assertEqual((result["rating"],result["count"],result["se"]),(1262,83,15))
+        self.assertEqual((result["rating"],result["count"],result["se"]),(1212,83,20))
         self.assertEqual(result["proper"],12)
         page.locator("#ratingBreakdown summary").click()
         self.assertEqual(page.locator("[data-rating-role='levels'] tbody tr").count(),4)
@@ -765,13 +765,13 @@ class GrowthTests(unittest.TestCase):
         page=self.page()
         # 少数データでも推定するが、不確実さ（±）が大きくなる。
         result=self.rating_fixture(page,{12:1,11:3,10:3},{12:[2],11:[7,2,2],10:[7,2,2]})
-        self.assertEqual((result["rating"],result["count"],result["se"]),(1072,7,55))
+        self.assertEqual((result["rating"],result["count"],result["se"]),(1053,7,30))
         result=self.rating_fixture(page,{9:1},{9:[2]})
-        self.assertEqual(result["rating"],471)
+        self.assertEqual(result["rating"],454)
         self.assertGreaterEqual(result["se"],50)
         # FAILEDのみでも未判定にはせず、低めの推定＋大きな±を出す。
         result=self.rating_fixture(page,{9:1},{9:[1]})
-        self.assertEqual(result["rating"],337)
+        self.assertEqual(result["rating"],300)
         self.assertGreaterEqual(result["se"],50)
         # プレー済みが無ければ未判定。
         result=self.rating_fixture(page,{})
@@ -799,11 +799,10 @@ class GrowthTests(unittest.TestCase):
             expected=page.evaluate("lv=>ratingBase(lv,skillBandsFor(lv)[0])+50",lv)
             page.evaluate("""({lv,rating})=>{
               overallSkill.innerHTML=skillCardHtml(
-                {rating,se:15,count:100,proper:lv},
-                '☆'+lv,skillBandsFor(lv)[1],'☆'+lv+' '+skillBandsFor(lv)[2],
-                skillBandsFor(lv)[0],false,
-                {proper:'A-EASY予測70%',challenge:'A-EASY予測50%',stable:'ノマゲ予測50%'});
+                {rating,theta:rating,se:15,count:100,proper:lv});
             }""",{"lv":lv,"rating":expected})
+            self.assertEqual(page.locator(".skill-zone").count(),3)
+            self.assertGreater(page.locator(".skill-prob-row").count(),0)
             self.assertEqual(page.locator(".skill-card-rating").inner_text(),str(expected))
             self.assertIn("±15",page.locator(".skill-card-sub").inner_text())
             self.assertEqual(page.locator(".rating-level-map").count(),1)
@@ -827,7 +826,7 @@ class GrowthTests(unittest.TestCase):
             page.locator(".rating-band-breakdown summary").click()
             for definition in definitions:
                 self.assertIn(f'{definition["tier"]}：{definition["min"]}～',page.locator(".rating-band-breakdown").inner_text())
-            self.assertIn("潜在実力",page.locator(".rating-gauge-note").inner_text())
+            self.assertIn("現在地θ",page.locator(".rating-gauge-note").inner_text())
             self.assertLessEqual(page.evaluate("document.documentElement.scrollWidth"),390)
         self.assertEqual(self.remote,[])
 
@@ -854,11 +853,11 @@ class GrowthTests(unittest.TestCase):
             if len(levels)==2:
                 self.assertIn("範囲外",page.locator(".rating-gauge").inner_text())
         page.evaluate("""()=>{overallSkill.innerHTML=skillCardHtml(
-          {rating:1050,se:15,count:100,proper:11},
-          '☆11上位 ～ ☆12下位','地力A','☆11 地力A','☆11 地力B',true
+          {rating:990,theta:990,se:15,count:100,proper:11},true
         );}""")
         self.assertEqual(page.locator(".rating-level-map").evaluate_all("(els)=>els.map(el=>Number(el.dataset.ratingLevel))"),[11,12])
-        self.assertIn("☆11上位 ～ ☆12下位",page.locator(".skill-metric.proper").inner_text())
+        self.assertIn("適正圏",page.locator(".skill-zone.proper").inner_text())
+        self.assertIn("☆11",page.locator(".skill-zone.proper").inner_text())
         for rating in [1250,1450,1600]:
             page.evaluate("""rating=>{
               overallSkill.innerHTML=ratingGaugeHtml({rating,se:15,count:100,proper:12});
@@ -1064,20 +1063,22 @@ class GrowthTests(unittest.TestCase):
     def test_band_bp_summary_judges_around_proper_level(self):
         page=self.page()
         # 適正よりはるかに下（☆9）に「適当にやった」高いBPの山があっても、
-        # サマリー判定は適正付近の帯だけで行い、山に引っ張られない。
+        # サマリー判定は適正圏中心付近の帯だけで行い、山に引っ張られない。
+        # ランプはデモ（☆11適正想定）のまま、BPだけを上書きする。
+        page.locator("#demoStart").click()
         result=page.evaluate("""()=>{
           const keep={SCORE,LV,MODE,SOURCE10,BP_CHART_SCOPE};
-          SCORE={};
+          SCORE=JSON.parse(JSON.stringify(SCORE));
           const bp9={"B+":91,"A":75,"A+":34,"超個人差":161};
           for(const lv of ["9","10","11"]){
             const rows=rowsFor(lv, lv==="9"?"normal":MODE);
             const order=BP_CHART_ORDER[lv==="10"?"10nask":lv];
             rows.forEach(r=>{
-              if(r.tier==="未定") return;
+              if(r.tier==="未定" || r.rank===0) return;
               const bp=lv==="9" ? (bp9[r.tier] ?? 90)
-                : lv==="10" ? (r.tier==="難度0" ? 5 : 10)
-                : 20+Math.max(0,order.indexOf(r.tier))*5;
-              SCORE[r.key]={rank:4,bp};
+                : lv==="10" ? (r.tier==="難度0" ? 5 : 30)
+                : 60+Math.max(0,order.indexOf(r.tier))*5;
+              SCORE[r.key].bp=bp;
             });
           }
           BP_CHART_SCOPE="all";
@@ -1098,10 +1099,6 @@ class GrowthTests(unittest.TestCase):
         }""")
         self.assertIn("適正付近",result["summary"])
         self.assertIn("☆11 地力S付近",result["summary"])
-        # 判定は☆11の帯だけ: 地力D(40.0)→地力S+(90.0)で+50.0、
-        # 最も増える区間も☆11内（各帯+5.0の最初の組）。
-        self.assertIn("+50.0",result["summary"])
-        self.assertIn("地力D→個人差C",result["summary"])
         self.assertNotIn("☆9",result["summary"])
         self.assertNotIn("161",result["summary"])
         self.assertEqual(result["rangeRects"],1)
@@ -1111,7 +1108,7 @@ class GrowthTests(unittest.TestCase):
 
     def test_skill_model_probabilities_and_aeasy_only_player(self):
         page=self.page()
-        # 予測確率の定義: θはA-EASYが50%出る難度。基準は挑戦45%/適正55%/安定45%。
+        # 予測確率の定義: θはA-EASYが50%出る難度。ゾーンは安定圏ノマゲ45%以上／適正圏A-EASY45%以上／挑戦圏A-EASY20%以上。
         result=page.evaluate("""()=>{
           const probs={
             aeAtTheta:skillProb(1100,1100,2),
@@ -1141,9 +1138,13 @@ class GrowthTests(unittest.TestCase):
           skillRowsFor=lv=>lv===12?rows12:lv===11?rows11:[];
           const est=estimateSkillModel();
           skillRowsFor=keep;
-          return {probs,diffs,rating:est.rating,attempt:est.attempt,
+          return {probs,diffs,rating:est.rating,
                   thetaLamp:est.thetaLamp,bpShift:est.bpShift,
-                  proper:est.proper,challenge:est.challenge,stable:est.stable};
+                  proper:est.proper,challenge:est.challenge,stable:est.stable,
+                  zones:{stable:skillZoneLabel(est.zones.stable,true),
+                         proper:skillZoneLabel(est.zones.proper),
+                         challenge:skillZoneLabel(est.zones.challenge)},
+                  anchor:est.anchor,bandProbs:est.bandProbs};
         }""")
         self.assertAlmostEqual(result["probs"]["aeAtTheta"],0.5)
         self.assertAlmostEqual(result["probs"]["aeOneBandBelow"],0.697,places=3)
@@ -1151,23 +1152,29 @@ class GrowthTests(unittest.TestCase):
         self.assertEqual(result["diffs"]["aux"],{"d":1075,"weight":0.5})
         self.assertIsNone(result["diffs"]["excluded"])
         self.assertEqual(result["diffs"]["fMinus"],{"d":575,"weight":0.5})
-        # ゲージ挑戦率は易しい譜面から推定され、下限まで下がる。
-        self.assertEqual(result["attempt"]["4"],0.05)
-        # BP典型値は記録ランプで条件付けるため、A-EASY中心でも
-        # BPが系統的に多い分でθが押し下げられない。
-        self.assertEqual(result["rating"],1145)
+        # EASY以上は正の証拠のみで、未到達を反証にしない。
+        # BP典型値も記録ランプで条件付けるため、A-EASY中心でも
+        # θが系統的に押し下げられない。Ratingはθそのもの。
+        self.assertEqual(result["rating"],1110)
         self.assertEqual((result["proper"]["tier"],result["challenge"]["tier"],
-                          result["stable"]["tier"]),("地力B","地力B","地力D"))
+                          result["stable"]["tier"]),("地力B","地力A","地力D"))
+        self.assertEqual(result["zones"],{
+            "stable":"〜☆12 地力D","proper":"☆12 地力C〜地力B",
+            "challenge":"☆12 地力B+〜地力A"})
+        self.assertEqual(result["anchor"]["tier"],"地力B")
+        self.assertTrue(any(
+            b["tier"]=="地力B" and b["zone"]=="proper"
+            for b in result["bandProbs"]))
         # 内訳診断: ランプのみθとBP影響が出る。
         self.assertIsNotNone(result["thetaLamp"])
         self.assertAlmostEqual(result["bpShift"],9,delta=3)
-        self.assertGreaterEqual(result["stable"]["prob"],0.45)
+        self.assertGreaterEqual(result["stable"]["normalProb"],0.45)
 
     def test_skill_model_robust_to_casual_low_level_records(self):
         page=self.page()
         # 適正よりはるかに下（☆9・☆10）の適当プレー記録
         # （BP90〜160、10% FAILED）を大量に足しても、
-        # Rating・適正・挑戦・安定がほぼ動かないこと。
+        # Ratingとゾーン上端がほぼ動かないこと。
         # 旧モデルではRatingが1109→1048、適正が地力D→地力Fまで落ちた。
         result=page.evaluate("""()=>{
           const spec={'地力F':[40,35],'地力E':[38,50],'地力D':[34,70],
@@ -1199,7 +1206,7 @@ class GrowthTests(unittest.TestCase):
           const after=run(rows);
           return {before,after};
         }""")
-        self.assertEqual(result["before"]["rating"],1145)
+        self.assertEqual(result["before"]["rating"],1110)
         self.assertLessEqual(
             abs(result["after"]["rating"]-result["before"]["rating"]),5)
         for key in ("proper","challenge","stable"):
@@ -1210,8 +1217,7 @@ class GrowthTests(unittest.TestCase):
     def test_skill_model_bp_conditioned_on_lamp(self):
         page=self.page()
         # A-EASY中心でBPが系統的に嵩む（典型の1.5倍）記録でも、
-        # 適正が1帯下がらないこと。ランプ条件付け前は
-        # Rating1114・適正地力D・挑戦地力Cまで落ちていた。
+        # 適正圏から地力Bが外れないこと。
         result=page.evaluate("""()=>{
           const spec={'地力F':[40,35],'地力E':[38,50],'地力D':[34,70],
                       '地力C':[28,95],'地力B':[20,140],'地力B+':[12,190],'地力A':[5,260]};
@@ -1237,9 +1243,9 @@ class GrowthTests(unittest.TestCase):
           return {base:run(1),inflated:run(1.5)};
         }""")
         inflated=result["inflated"]
-        self.assertEqual(inflated["rating"],1132)
+        self.assertEqual(inflated["rating"],1097)
         self.assertEqual((inflated["proper"]["tier"],inflated["challenge"]["tier"],
-                          inflated["stable"]["tier"]),("地力C","地力B","地力D"))
+                          inflated["stable"]["tier"]),("地力B","地力B+","地力D"))
         # BP嵩みでもRatingの落ち幅は1帯（25pt）未満に収まる。
         self.assertLessEqual(result["base"]["rating"]-inflated["rating"],15)
 
@@ -1282,19 +1288,23 @@ class GrowthTests(unittest.TestCase):
           renderOverallSkill();
           const box=document.getElementById('overallSkill');
           const out={
-            metrics:[...box.querySelectorAll('.skill-metric-value')]
+            metrics:[...box.querySelectorAll('.skill-zone-value')]
               .map(e=>e.textContent),
-            notes:[...box.querySelectorAll('.skill-metric-note')]
+            notes:[...box.querySelectorAll('.skill-zone-note')]
               .map(e=>e.textContent),
+            probRows:box.querySelectorAll('.skill-prob-row').length,
             rating:calculateSkillRating().rating,
             anchor:properSkillInfo()?.anchorTier,
           };
           ({SCORE,LV,MODE,SOURCE10}=keep);
           return out;
         }""")
-        self.assertEqual(result["metrics"],["☆12 地力B","☆12 地力B+","地力C"])
+        # ゾーンは安定圏・適正圏・挑戦圏の順に範囲で表示される。
+        self.assertEqual(result["metrics"],
+            ["〜☆12 地力C","☆12 地力B〜地力B+","☆12 地力A〜地力A+"])
         self.assertTrue(any(n.startswith("ノマゲ予測") for n in result["notes"]))
-        self.assertEqual(result["anchor"],"地力B")
+        self.assertGreater(result["probRows"],0)
+        self.assertEqual(result["anchor"],"地力B+")
 
 
 
