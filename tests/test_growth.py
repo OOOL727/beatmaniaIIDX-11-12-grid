@@ -963,6 +963,57 @@ class GrowthTests(unittest.TestCase):
             page.evaluate("document.querySelector('.bpchart-wrap').clientWidth"),
             page.evaluate("document.getElementById('bpchart').clientWidth")+1)
 
+    def test_band_average_bp_chart_all_levels(self):
+        page=self.page()
+        # 全難易度表示: ☆9→☆12を通しで並べ、レベル境界とレベル付きラベルを出す。
+        page.locator("#demoStart").click()
+        page.locator(".tab[data-bpscope='all']").click()
+        result=page.evaluate("""()=>{
+          const box=document.getElementById("bpchart");
+          const series=bandBpSeriesAll();
+          return {
+            scope:BP_CHART_SCOPE,
+            lvs:[...new Set(series.map(s=>s.lv))],
+            labels:series.map(s=>s.label),
+            hasUndecided:series.some(s=>s.tier==="未定"),
+            boundaries:box.querySelectorAll(".bp-boundary").length,
+            lvLabels:[...box.querySelectorAll(".bp-lv")].map(e=>e.textContent),
+            tableLvRows:box.querySelectorAll(".bp-lvrow").length,
+            summary:box.querySelector(".bpchart-summary").textContent,
+            note:box.querySelector(".bpchart-note").textContent,
+          };
+        }""")
+        self.assertEqual(result["scope"],"all")
+        self.assertEqual(result["lvs"],["9","10","11","12"])
+        self.assertTrue(result["labels"][0].startswith("☆9 "))
+        self.assertTrue(result["labels"][-1].startswith("☆12 "))
+        self.assertFalse(result["hasUndecided"])
+        self.assertEqual(result["boundaries"],3)
+        self.assertEqual(result["lvLabels"],["☆9","☆10","☆11","☆12"])
+        self.assertEqual(result["tableLvRows"],4)
+        self.assertIn("レベル境界",result["note"])
+        # 表示中レベルへ戻すと境界線は消える。
+        page.locator(".tab[data-bpscope='level']").click()
+        self.assertEqual(page.locator("#bpchart .bp-boundary").count(),0)
+        # レベルをまたぐ区間が最大のときはサマリーにその旨が出る。
+        summary=page.evaluate("""()=>{
+          const keep={SCORE,LV,MODE,SOURCE10,BP_CHART_SCOPE};
+          SCORE={};
+          for(const lv of ["9","10","11","12"]){
+            rowsFor(lv, lv==="9"?"normal":MODE).forEach(r=>{
+              if(r.tier==="未定") return;
+              SCORE[r.key]={rank:4,bp:lv==="9"?10:lv==="10"?15:lv==="11"?120:130};
+            });
+          }
+          BP_CHART_SCOPE="all";
+          renderBpChart(rowsFor(LV));
+          const text=document.querySelector("#bpchart .bpchart-summary").textContent;
+          ({SCORE,LV,MODE,SOURCE10,BP_CHART_SCOPE}=keep);
+          renderBpChart(rowsFor(LV));
+          return text;
+        }""")
+        self.assertIn("レベルをまたぐ区間",summary)
+
 
 if __name__ == "__main__":
     unittest.main()

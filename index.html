@@ -245,6 +245,8 @@ select{background:#162035;color:var(--ink);border:1px solid var(--line);
 .distrow .track i{display:block;height:100%}
 .distrow .ct{width:74px;text-align:right;font-variant-numeric:tabular-nums;flex:none}
 
+.bpchart-tabs{margin-bottom:10px}
+.bpchart-tabs .tab{padding:6px 14px}
 .bpchart-summary{margin:0 0 8px;font-size:13px;color:#c4ccdf}
 .bpchart-summary b{color:var(--ink)}
 .bpchart-wrap{overflow-x:auto;-webkit-overflow-scrolling:touch;
@@ -254,6 +256,8 @@ select{background:#162035;color:var(--ink);border:1px solid var(--line);
 .bpchart-wrap .bp-val{fill:var(--ink);font-size:11px;text-anchor:middle}
 .bpchart-wrap .bp-val.ref{fill:var(--dim)}
 .bpchart-wrap .bp-band{text-anchor:end}
+.bpchart-wrap .bp-lv{fill:var(--ink);font-size:12px;font-weight:700;text-anchor:middle}
+.bpchart-wrap .bp-boundary{stroke:var(--dim);stroke-width:1;stroke-dasharray:2 4;opacity:.55}
 .bpchart-wrap .bp-grid{stroke:var(--line);stroke-width:1;opacity:.45}
 .bpchart-wrap .bp-axis{stroke:var(--line);stroke-width:1}
 .bpchart-wrap .bp-line{stroke:var(--clear);stroke-width:2;fill:none}
@@ -266,6 +270,7 @@ select{background:#162035;color:var(--ink);border:1px solid var(--line);
 .bpchart-table{margin-top:8px;font-size:12px}
 .bpchart-table summary{cursor:pointer;color:var(--dim)}
 .bpchart-table td.num,.bpchart-table th.num{text-align:right;font-variant-numeric:tabular-nums}
+.bpchart-table tr.bp-lvrow td{font-weight:700;color:var(--ink);padding-top:10px}
 
 .mark{background:rgba(63,208,255,.28);border-radius:2px}
 .morerow{margin:10px 0 0;text-align:center}
@@ -799,6 +804,10 @@ body{-webkit-text-size-adjust:100%;overscroll-behavior-y:contain}
   <div id="dist"></div>
 
   <h3 class="sect">帯別平均BP（難易度とBPの増え方）</h3>
+  <div class="tabs bpchart-tabs" role="group" aria-label="帯別平均BPグラフの表示範囲">
+    <div class="tab act" data-bpscope="level">表示中レベル</div>
+    <div class="tab" data-bpscope="all">全難易度 ☆9→☆12</div>
+  </div>
   <div id="bpchart"></div>
 
   <h3 class="sect">未プレーのおすすめ</h3>
@@ -903,6 +912,7 @@ let SCORE = {}, LV = "12", MODE = "normal", SOURCE10 = "nask";
 let OPEN = new Set();
 let LIMIT_NX = 25;   // 「次に狙う譜面」の表示件数
 let LIMIT_RC = 25;   // 「未プレーのおすすめ」の表示件数
+let BP_CHART_SCOPE = "level"; // 帯別平均BPグラフの範囲: level=表示中レベル / all=☆9→☆12通し
 let SCRATCH_WEAK = false;  // 皿が苦手なら連皿譜面の優先度を下げる
 let PREV = null;              // 前回読み込み時のスナップショット
 let DIFFTEXT = null;          // 差分の表示内容
@@ -989,15 +999,24 @@ const BP_CHART_ORDER={
   "10kosho": ["F-","F","E","D","C","B","B+","A","A+","S(暫定)","超個人差"]
 };
 
-function bandBpSeries(all){
+function bandBpSeries(all, lv=LV){
   const present=new Set(all.map(r=>r.tier));
-  const key=LV==="10" ? (SOURCE10==="kosho" ? "10kosho" : "10nask") : LV;
+  const key=lv==="10" ? (SOURCE10==="kosho" ? "10kosho" : "10nask") : lv;
   const order=(BP_CHART_ORDER[key]||[]).filter(t=>present.has(t));
   // 定義に無い帯も落とさず末尾へ回す（未定だけは軸から除外）。
-  TIERS[LV].forEach(t=>{
+  TIERS[lv].forEach(t=>{
     if(t!=="未定" && present.has(t) && !order.includes(t)) order.push(t);
   });
-  return order.map(t=>({tier:t, ...bandBpStat(all.filter(r=>r.tier===t))}));
+  return order.map(t=>({lv, tier:t, label:t, ...bandBpStat(all.filter(r=>r.tier===t))}));
+}
+
+// 全難易度表示: ☆9の易しい帯から☆12の難しい帯までを一続きに並べる。
+// NORMAL/HARDは現在のモード、☆10は現在の出典に連動する。
+// ☆9はNORMAL表のみのため、HARD表示中でもNORMAL帯で出す。
+function bandBpSeriesAll(){
+  return ["9","10","11","12"].flatMap(lv=>
+    bandBpSeries(rowsFor(lv, lv==="9" ? "normal" : MODE), lv)
+      .map(s=>({...s, label:`☆${lv} ${s.tier}`})));
 }
 
 // 難易度帯が上がるにつれて平均BPがどう増えるかを見る折れ線グラフ（素のSVG）。
@@ -1005,21 +1024,22 @@ function bandBpSeries(all){
 // BP記録の無い帯は欠測として線をつながない。
 function renderBpChart(all){
   const box=document.getElementById("bpchart");
-  const series=bandBpSeries(all);
+  const allScope=BP_CHART_SCOPE==="all";
+  const series=allScope ? bandBpSeriesAll() : bandBpSeries(all);
   const pts=series.filter(s=>s.avg!==null);
   if(!pts.length){
     box.innerHTML=`<p class="bpchart-empty">BP記録のあるプレー済み譜面がまだありません。`
       + `スコアを読み込むと、難易度帯ごとの平均BPがここに表示されます。</p>`;
     return;
   }
-  const slot=54, ml=46, mr=16, mt=28, mb=66, H=284;
+  const slot=allScope?48:54, ml=46, mr=16, mt=28, mb=allScope?80:66, H=allScope?298:284;
   const W=ml+mr+slot*series.length, plotH=H-mt-mb;
   const maxAvg=Math.max(...pts.map(s=>s.avg));
   const step=[10,20,25,50,100,200,250,500].find(v=>maxAvg/v<=5) || 1000;
   const yMax=Math.max(step, Math.ceil(maxAvg/step)*step);
   const x=i=>ml+slot*i+slot/2;
   const y=v=>mt+plotH*(1-v/yMax);
-  const tip=s=>`${s.tier}｜平均BP ${s.avg.toFixed(1)}｜プレー済み ${s.played}/${s.total}譜面`
+  const tip=s=>`${s.label}｜平均BP ${s.avg.toFixed(1)}｜プレー済み ${s.played}/${s.total}譜面`
     + `（${(s.rate*100).toFixed(0)}%）・BP記録あり${s.bpCount}譜面`
     + (s.reliable ? "" : "｜プレー率40%未満のため参考値");
 
@@ -1027,6 +1047,19 @@ function renderBpChart(all){
   for(let v=0; v<=yMax; v+=step){
     svg+=`<line class="${v===0?"bp-axis":"bp-grid"}" x1="${ml}" y1="${y(v)}" x2="${W-mr}" y2="${y(v)}"/>`
       + `<text x="${ml-6}" y="${y(v)+4}" text-anchor="end">${v}</text>`;
+  }
+  if(allScope){
+    // レベル境界の区切り線と、レベルごとの見出しラベル。
+    let start=0;
+    series.forEach((s,i)=>{
+      if(i>0 && s.lv!==series[i-1].lv){
+        const bx=(x(i-1)+x(i))/2;
+        svg+=`<line class="bp-boundary" x1="${bx}" y1="${mt}" x2="${bx}" y2="${H-mb}"/>`;
+        svg+=`<text class="bp-lv" x="${(x(start)+x(i-1))/2}" y="${mt-10}">☆${series[start].lv}</text>`;
+        start=i;
+      }
+    });
+    svg+=`<text class="bp-lv" x="${(x(start)+x(series.length-1))/2}" y="${mt-10}">☆${series[start].lv}</text>`;
   }
   series.forEach((s,i)=>{
     const n=series[i+1];
@@ -1036,7 +1069,7 @@ function renderBpChart(all){
   });
   series.forEach((s,i)=>{
     svg+=`<text class="bp-band" transform="rotate(-38 ${x(i)} ${H-mb+16})" `
-      + `x="${x(i)}" y="${H-mb+16}">${esc(s.tier)}</text>`;
+      + `x="${x(i)}" y="${H-mb+16}">${esc(s.label)}</text>`;
     if(s.avg===null) return;
     const r=3.5+Math.min(4.5, Math.sqrt(s.bpCount)*0.7);   // 点の大きさ＝BP記録譜面数
     svg+=`<circle class="bp-dot${s.reliable?"":" ref"}" cx="${x(i)}" cy="${y(s.avg)}" r="${r.toFixed(1)}">`
@@ -1049,34 +1082,40 @@ function renderBpChart(all){
   let summary;
   if(rel.length>=2){
     const first=rel[0], last=rel[rel.length-1], diff=last.avg-first.avg;
-    summary=`プレー率40%以上の帯では <b>${esc(first.tier)}</b> 平均BP ${first.avg.toFixed(1)} から `
-      + `<b>${esc(last.tier)}</b> ${last.avg.toFixed(1)} まで、`
+    summary=`プレー率40%以上の帯では <b>${esc(first.label)}</b> 平均BP ${first.avg.toFixed(1)} から `
+      + `<b>${esc(last.label)}</b> ${last.avg.toFixed(1)} まで、`
       + `${diff>=0?"+":""}${diff.toFixed(1)} 変化しています。`;
     let steep=null;
     series.forEach((s,i)=>{
       const n=series[i+1];
       if(s.reliable && n && n.reliable && s.avg!==null && n.avg!==null){
         const d=n.avg-s.avg;
-        if(d>0 && (!steep || d>steep.d)) steep={from:s.tier, to:n.tier, d};
+        if(d>0 && (!steep || d>steep.d)) steep={from:s.label, to:n.label, d, cross:s.lv!==n.lv};
       }
     });
-    if(steep) summary+=` 隣り合う帯で最も増えるのは <b>${esc(steep.from)}→${esc(steep.to)}</b>（+${steep.d.toFixed(1)}）です。`;
+    if(steep) summary+=` 隣り合う帯で最も増えるのは <b>${esc(steep.from)}→${esc(steep.to)}</b>`
+      + `${steep.cross?"（レベルをまたぐ区間）":""}（+${steep.d.toFixed(1)}）です。`;
   }else{
     summary=`プレー率40%以上の帯がまだ少ないため、傾向は参考値として見てください。`;
   }
 
-  const rows=series.map(s=>`<tr><td>${esc(s.tier)}</td>`
+  const rows=series.map((s,i)=>(allScope && (i===0 || s.lv!==series[i-1].lv)
+      ? `<tr class="bp-lvrow"><td colspan="4">☆${s.lv}</td></tr>` : "")
+    + `<tr><td>${esc(s.label)}</td>`
     + `<td class="num">${s.avg===null?"—":s.avg.toFixed(1)}${s.avg!==null&&!s.reliable?"（参考）":""}</td>`
     + `<td class="num">${s.played}/${s.total}（${(s.rate*100).toFixed(0)}%）</td>`
     + `<td class="num">${s.bpCount}</td></tr>`).join("");
   box.innerHTML=`<p class="bpchart-summary">${summary}</p>`
     + `<div class="bpchart-wrap"><svg viewBox="0 0 ${W} ${H}" style="min-width:${W}px" role="img" `
-    + `aria-label="帯別平均BPグラフ。横軸は難易度帯（易から難）、縦軸は平均BP。${esc(summary.replace(/<[^>]+>/g,""))}">`
+    + `aria-label="帯別平均BPグラフ。横軸は${allScope?"☆9から☆12までの難易度帯":"難易度帯"}（易から難）、縦軸は平均BP。${esc(summary.replace(/<[^>]+>/g,""))}">`
     + svg+`</svg></div>`
     + `<p class="bpchart-note">● プレー率40%以上（帯見出しの平均BPと同じ基準）／`
     + `○ 40%未満は参考値（薄表示・破線）。点の大きさはBP記録譜面数、`
     + `点に触れる／カーソルを合わせると内訳が出ます。BP記録の無い帯は欠測として線をつなぎません。`
-    + `「未定」帯は難度軸に置けないため除外しています。</p>`
+    + `「未定」帯は難度軸に置けないため除外しています。`
+    + (allScope ? `☆9→☆12を通しで表示し、縦の破線がレベル境界です。`
+        + `☆10は現在の出典、NORMAL/HARDは現在の表に連動します（☆9はNORMAL帯）。` : "")
+    + `</p>`
     + `<details class="bpchart-table"><summary>数値で見る</summary>`
     + `<div class="tblwrap"><table><thead><tr><th>帯</th><th class="num">平均BP</th>`
     + `<th class="num">プレー済み</th><th class="num">BP記録</th></tr></thead>`
@@ -1249,13 +1288,13 @@ function selectedTableFor(lv){
     : (String(lv)==="10" && SOURCE10==="kosho") ? KOSHO10
     : TABLES["t"+lv];
 }
-function rowsFor(lv){
+function rowsFor(lv, mode=MODE){
   return selectedTableFor(lv).map(row=>{
     let nt,ht,title,tend,attr,sof;
     if(row.length===7){
       // ☆10(NASK): NORMAL/HARDで「地力・個人差」情報が別なので傾向も切り替える
       const [nTier,hTier,t,nTend,hTend,a,s]=row;
-      nt=nTier; ht=hTier; title=t; tend=(MODE==="hard"?hTend:nTend); attr=a; sof=s;
+      nt=nTier; ht=hTier; title=t; tend=(mode==="hard"?hTend:nTend); attr=a; sof=s;
     }else{
       [nt,ht,title,tend,attr,sof]=row;
     }
@@ -1263,7 +1302,7 @@ function rowsFor(lv){
     // プレーデータは譜面種別まで厳密一致させる。
     // Lが無いからA、Aが無いからH、のような別譜面フォールバックは禁止。
     const sc = SCORE[n+"|"+d];
-    return {key:n+"|"+d, tier: (MODE==="hard"? ht : nt) || "未定",
+    return {key:n+"|"+d, tier: (mode==="hard"? ht : nt) || "未定",
             title,tend,attr,sof,
             rank:sc?sc.rank:0, lamp:sc?sc.lamp:"NO PLAY", bp:sc?sc.bp:null};
   });
@@ -2396,6 +2435,13 @@ document.querySelectorAll(".tab[data-lv]").forEach(t=>t.addEventListener("click"
   document.querySelectorAll(".tab[data-mode]").forEach(x=>x.style.display=(LV==="9"?"none":""));
   if(LV==="9"){ MODE="normal"; document.querySelectorAll(".tab[data-mode]").forEach(x=>x.classList.toggle("act",x.dataset.mode==="normal")); }
   resetLimit(); saveOpt(); render();
+}));
+document.querySelectorAll(".tab[data-bpscope]").forEach(t=>t.addEventListener("click",()=>{
+  if(BP_CHART_SCOPE===t.dataset.bpscope) return;
+  BP_CHART_SCOPE=t.dataset.bpscope;
+  document.querySelectorAll(".tab[data-bpscope]").forEach(x=>
+    x.classList.toggle("act",x.dataset.bpscope===BP_CHART_SCOPE));
+  renderBpChart(rowsFor(LV));
 }));
 document.querySelectorAll(".tab[data-mode]").forEach(t=>t.addEventListener("click",()=>{
   if(MODE===t.dataset.mode) return;
