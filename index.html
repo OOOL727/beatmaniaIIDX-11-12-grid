@@ -245,6 +245,28 @@ select{background:#162035;color:var(--ink);border:1px solid var(--line);
 .distrow .track i{display:block;height:100%}
 .distrow .ct{width:74px;text-align:right;font-variant-numeric:tabular-nums;flex:none}
 
+.bpchart-summary{margin:0 0 8px;font-size:13px;color:#c4ccdf}
+.bpchart-summary b{color:var(--ink)}
+.bpchart-wrap{overflow-x:auto;-webkit-overflow-scrolling:touch;
+  background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:10px 6px 2px}
+.bpchart-wrap svg{display:block;width:100%;height:auto}
+.bpchart-wrap text{fill:var(--dim);font-size:11px;font-variant-numeric:tabular-nums}
+.bpchart-wrap .bp-val{fill:var(--ink);font-size:11px;text-anchor:middle}
+.bpchart-wrap .bp-val.ref{fill:var(--dim)}
+.bpchart-wrap .bp-band{text-anchor:end}
+.bpchart-wrap .bp-grid{stroke:var(--line);stroke-width:1;opacity:.45}
+.bpchart-wrap .bp-axis{stroke:var(--line);stroke-width:1}
+.bpchart-wrap .bp-line{stroke:var(--clear);stroke-width:2;fill:none}
+.bpchart-wrap .bp-line.ref{stroke:var(--dim);stroke-width:1.5;stroke-dasharray:4 4;opacity:.6}
+.bpchart-wrap .bp-dot{fill:var(--clear);stroke:var(--bg);stroke-width:1.5}
+.bpchart-wrap .bp-dot.ref{fill:var(--panel);stroke:var(--dim);opacity:.75}
+.bpchart-note{margin:8px 0 0;font-size:11px;color:var(--dim);line-height:1.7}
+.bpchart-empty{margin:0;font-size:12px;color:var(--dim);
+  background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:14px 16px}
+.bpchart-table{margin-top:8px;font-size:12px}
+.bpchart-table summary{cursor:pointer;color:var(--dim)}
+.bpchart-table td.num,.bpchart-table th.num{text-align:right;font-variant-numeric:tabular-nums}
+
 .mark{background:rgba(63,208,255,.28);border-radius:2px}
 .morerow{margin:10px 0 0;text-align:center}
 .morerow button{width:100%;padding:11px;font-size:12px;letter-spacing:.06em}
@@ -776,6 +798,9 @@ body{-webkit-text-size-adjust:100%;overscroll-behavior-y:contain}
   <h3 class="sect">ランプ分布</h3>
   <div id="dist"></div>
 
+  <h3 class="sect">帯別平均BP（難易度とBPの増え方）</h3>
+  <div id="bpchart"></div>
+
   <h3 class="sect">未プレーのおすすめ</h3>
   <div class="tblwrap"><table><thead><tr><th></th><th>曲名</th><th>帯</th><th>傾向</th></tr></thead><tbody id="reco"></tbody></table></div>
   <div class="morerow" id="recomore"></div>
@@ -930,17 +955,132 @@ function bpHtml(r){
   return `<span class="bp-change ${improved?"bp-improved":"bp-worsened"}" aria-label="BP ${before}から${r.bp}に${improved?"減少":"増加"}">${before} → ${r.bp}</span>`;
 }
 
-// 帯の平均BP。帯の譜面の40%以上をプレー済み（FAILED以上）のときだけ表示する。
-// 平均はBPが記録されているプレー済み譜面だけを分母にする（未記録は除く）。
+// 帯の平均BP統計。平均はBPが記録されているプレー済み（FAILED以上）譜面だけを
+// 分母にする（未記録は除く）。reliable はプレー率40%以上かどうか。
 // 検索・傾向フィルタ・未達成のみ表示の影響を受けないよう、帯全体の行で判定する。
-function bandAvgBp(rows){
+function bandBpStat(rows){
   if(!rows.length) return null;
   const played=rows.filter(r=>r.rank>0);
-  if(played.length*5 < rows.length*2) return null;   // プレー率40%未満
   const bps=played.filter(r=>Number.isFinite(r.bp));
-  if(!bps.length) return null;
-  return {avg: bps.reduce((sum,r)=>sum+r.bp,0)/bps.length,
-          played: played.length, total: rows.length, bpCount: bps.length};
+  return {avg: bps.length ? bps.reduce((sum,r)=>sum+r.bp,0)/bps.length : null,
+          played: played.length, total: rows.length, bpCount: bps.length,
+          rate: played.length/rows.length,
+          reliable: played.length*5 >= rows.length*2};   // プレー率40%以上
+}
+
+// 帯見出しの平均BP。プレー率40%以上の帯だけ表示する。
+function bandAvgBp(rows){
+  const s=bandBpStat(rows);
+  return (s && s.reliable && s.avg!==null) ? s : null;
+}
+
+// 帯別平均BPグラフの横軸（易→難）。表示中のレベル・出典に連動する。
+// 「未定」は難度軸に置けないため除外する。
+const BP_CHART_ORDER={
+  "9": ["F","E","D","C","B","B+","A","A+","超個人差"],
+  "11": ["地力F","個人差E","地力E","個人差D","地力D","個人差C","地力C",
+         "個人差B","地力B","個人差A","地力A","個人差S","地力S",
+         "個人差S+","地力S+","超個人差"],
+  "12": ["個人差F","地力F","個人差E","地力E","個人差D","地力D","個人差C","地力C",
+         "個人差B","地力B","個人差B+","地力B+","個人差A","地力A","個人差A+","地力A+",
+         "個人差S","地力S","個人差S+","地力S+"],
+  "10nask": ["難度0","難度1","難度2","難度3","難度4","難度5","難度6","難度7",
+             "難度8","難度9","難度10","難度10+","HARD地雷","超個人差"],
+  "10kosho": ["F-","F","E","D","C","B","B+","A","A+","S(暫定)","超個人差"]
+};
+
+function bandBpSeries(all){
+  const present=new Set(all.map(r=>r.tier));
+  const key=LV==="10" ? (SOURCE10==="kosho" ? "10kosho" : "10nask") : LV;
+  const order=(BP_CHART_ORDER[key]||[]).filter(t=>present.has(t));
+  // 定義に無い帯も落とさず末尾へ回す（未定だけは軸から除外）。
+  TIERS[LV].forEach(t=>{
+    if(t!=="未定" && present.has(t) && !order.includes(t)) order.push(t);
+  });
+  return order.map(t=>({tier:t, ...bandBpStat(all.filter(r=>r.tier===t))}));
+}
+
+// 難易度帯が上がるにつれて平均BPがどう増えるかを見る折れ線グラフ（素のSVG）。
+// プレー率40%未満の帯は参考値として薄く（白抜き点・破線）表示し、
+// BP記録の無い帯は欠測として線をつながない。
+function renderBpChart(all){
+  const box=document.getElementById("bpchart");
+  const series=bandBpSeries(all);
+  const pts=series.filter(s=>s.avg!==null);
+  if(!pts.length){
+    box.innerHTML=`<p class="bpchart-empty">BP記録のあるプレー済み譜面がまだありません。`
+      + `スコアを読み込むと、難易度帯ごとの平均BPがここに表示されます。</p>`;
+    return;
+  }
+  const slot=54, ml=46, mr=16, mt=28, mb=66, H=284;
+  const W=ml+mr+slot*series.length, plotH=H-mt-mb;
+  const maxAvg=Math.max(...pts.map(s=>s.avg));
+  const step=[10,20,25,50,100,200,250,500].find(v=>maxAvg/v<=5) || 1000;
+  const yMax=Math.max(step, Math.ceil(maxAvg/step)*step);
+  const x=i=>ml+slot*i+slot/2;
+  const y=v=>mt+plotH*(1-v/yMax);
+  const tip=s=>`${s.tier}｜平均BP ${s.avg.toFixed(1)}｜プレー済み ${s.played}/${s.total}譜面`
+    + `（${(s.rate*100).toFixed(0)}%）・BP記録あり${s.bpCount}譜面`
+    + (s.reliable ? "" : "｜プレー率40%未満のため参考値");
+
+  let svg="";
+  for(let v=0; v<=yMax; v+=step){
+    svg+=`<line class="${v===0?"bp-axis":"bp-grid"}" x1="${ml}" y1="${y(v)}" x2="${W-mr}" y2="${y(v)}"/>`
+      + `<text x="${ml-6}" y="${y(v)+4}" text-anchor="end">${v}</text>`;
+  }
+  series.forEach((s,i)=>{
+    const n=series[i+1];
+    if(s.avg===null || !n || n.avg===null) return;   // 欠測の前後は線でつながない
+    svg+=`<line class="bp-line${s.reliable&&n.reliable?"":" ref"}" `
+      + `x1="${x(i)}" y1="${y(s.avg)}" x2="${x(i+1)}" y2="${y(n.avg)}"/>`;
+  });
+  series.forEach((s,i)=>{
+    svg+=`<text class="bp-band" transform="rotate(-38 ${x(i)} ${H-mb+16})" `
+      + `x="${x(i)}" y="${H-mb+16}">${esc(s.tier)}</text>`;
+    if(s.avg===null) return;
+    const r=3.5+Math.min(4.5, Math.sqrt(s.bpCount)*0.7);   // 点の大きさ＝BP記録譜面数
+    svg+=`<circle class="bp-dot${s.reliable?"":" ref"}" cx="${x(i)}" cy="${y(s.avg)}" r="${r.toFixed(1)}">`
+      + `<title>${esc(tip(s))}</title></circle>`
+      + `<text class="bp-val${s.reliable?"":" ref"}" x="${x(i)}" y="${y(s.avg)-r-4}">${s.avg.toFixed(1)}</text>`;
+  });
+
+  // 一言サマリー: 40%以上の帯で、易→難に平均BPがどれだけ増えるか。
+  const rel=pts.filter(s=>s.reliable);
+  let summary;
+  if(rel.length>=2){
+    const first=rel[0], last=rel[rel.length-1], diff=last.avg-first.avg;
+    summary=`プレー率40%以上の帯では <b>${esc(first.tier)}</b> 平均BP ${first.avg.toFixed(1)} から `
+      + `<b>${esc(last.tier)}</b> ${last.avg.toFixed(1)} まで、`
+      + `${diff>=0?"+":""}${diff.toFixed(1)} 変化しています。`;
+    let steep=null;
+    series.forEach((s,i)=>{
+      const n=series[i+1];
+      if(s.reliable && n && n.reliable && s.avg!==null && n.avg!==null){
+        const d=n.avg-s.avg;
+        if(d>0 && (!steep || d>steep.d)) steep={from:s.tier, to:n.tier, d};
+      }
+    });
+    if(steep) summary+=` 隣り合う帯で最も増えるのは <b>${esc(steep.from)}→${esc(steep.to)}</b>（+${steep.d.toFixed(1)}）です。`;
+  }else{
+    summary=`プレー率40%以上の帯がまだ少ないため、傾向は参考値として見てください。`;
+  }
+
+  const rows=series.map(s=>`<tr><td>${esc(s.tier)}</td>`
+    + `<td class="num">${s.avg===null?"—":s.avg.toFixed(1)}${s.avg!==null&&!s.reliable?"（参考）":""}</td>`
+    + `<td class="num">${s.played}/${s.total}（${(s.rate*100).toFixed(0)}%）</td>`
+    + `<td class="num">${s.bpCount}</td></tr>`).join("");
+  box.innerHTML=`<p class="bpchart-summary">${summary}</p>`
+    + `<div class="bpchart-wrap"><svg viewBox="0 0 ${W} ${H}" style="min-width:${W}px" role="img" `
+    + `aria-label="帯別平均BPグラフ。横軸は難易度帯（易から難）、縦軸は平均BP。${esc(summary.replace(/<[^>]+>/g,""))}">`
+    + svg+`</svg></div>`
+    + `<p class="bpchart-note">● プレー率40%以上（帯見出しの平均BPと同じ基準）／`
+    + `○ 40%未満は参考値（薄表示・破線）。点の大きさはBP記録譜面数、`
+    + `点に触れる／カーソルを合わせると内訳が出ます。BP記録の無い帯は欠測として線をつなぎません。`
+    + `「未定」帯は難度軸に置けないため除外しています。</p>`
+    + `<details class="bpchart-table"><summary>数値で見る</summary>`
+    + `<div class="tblwrap"><table><thead><tr><th>帯</th><th class="num">平均BP</th>`
+    + `<th class="num">プレー済み</th><th class="num">BP記録</th></tr></thead>`
+    + `<tbody>${rows}</tbody></table></div></details>`;
 }
 
 // ノマゲ系ゲージ(A-EASY/EASY/NORMAL)は回復が大きく、ラス殺しはBPが少なくても届きにくい。
@@ -1936,6 +2076,9 @@ function render(){
       <span class="track"><i style="width:${pc}%;background:${col}"></i></span>
       <span class="ct">${c} / ${pc.toFixed(1)}%</span></div>`;
   }).join("");
+
+  // --- 帯別平均BPグラフ（検索・絞り込みの影響を受けない帯全体の統計） ---
+  renderBpChart(all);
 
   // --- 未プレーのおすすめ（易しい帯から） ---
   const order={}; TIER_ORDER.forEach((t,i)=>order[t]=i);

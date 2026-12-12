@@ -911,6 +911,58 @@ class GrowthTests(unittest.TestCase):
         self.assertGreater(page.locator(".tierbp").count(),0)
         self.assertRegex(page.locator(".tierbp").first.inner_text(), r"^平均BP \d+\.\d$")
 
+    def test_band_average_bp_chart(self):
+        page=self.page()
+        # 軸は易→難、未定は除外。40%未満は参考値、BP記録なしは欠測で線をつながない。
+        result=page.evaluate("""()=>{
+          const band=(tier,played,total,bp)=>[
+            ...Array.from({length:played},()=>({tier,rank:4,bp})),
+            ...Array.from({length:total-played},()=>({tier,rank:0,bp:null}))];
+          const all=[
+            ...band("未定",10,10,999),
+            ...band("地力F",10,10,10),
+            ...band("個人差E",3,10,20),
+            ...band("地力E",0,10,null),
+            ...band("地力D",4,10,40),
+            ...band("地力C",10,10,90),
+          ];
+          const series=bandBpSeries(all);
+          renderBpChart(all);
+          const box=document.getElementById("bpchart");
+          return {
+            tiers:series.map(s=>s.tier),
+            reliable:series.map(s=>s.reliable),
+            missing:series.map(s=>s.avg===null),
+            solid:box.querySelectorAll(".bp-line:not(.ref)").length,
+            dashed:box.querySelectorAll(".bp-line.ref").length,
+            dots:box.querySelectorAll(".bp-dot").length,
+            summary:box.querySelector(".bpchart-summary").textContent,
+            note:box.querySelector(".bpchart-note").textContent,
+          };
+        }""")
+        self.assertEqual(result["tiers"],["地力F","個人差E","地力E","地力D","地力C"])
+        self.assertEqual(result["reliable"],[True,False,False,True,True])
+        self.assertEqual(result["missing"],[False,False,True,False,False])
+        # 実線は地力D→地力Cのみ、破線は地力F→個人差Eのみ。欠測の地力E前後はつながない。
+        self.assertEqual(result["solid"],1)
+        self.assertEqual(result["dashed"],1)
+        self.assertEqual(result["dots"],4)
+        self.assertIn("+80.0",result["summary"])
+        self.assertIn("地力D→地力C",result["summary"])
+        self.assertIn("未定",result["note"])
+        # BP記録が無ければ空状態の案内を出す。
+        page.evaluate("""()=>{
+          renderBpChart([{tier:"地力F",rank:0,bp:null}]);
+        }""")
+        self.assertIn("BP記録のあるプレー済み譜面がまだありません",
+                      page.locator("#bpchart .bpchart-empty").inner_text())
+        # サンプルではグラフと点が描かれ、横スクロールはグラフ枠の中に収まる。
+        page.locator("#demoStart").click()
+        self.assertGreater(page.locator("#bpchart .bp-dot").count(),0)
+        self.assertLessEqual(
+            page.evaluate("document.querySelector('.bpchart-wrap').clientWidth"),
+            page.evaluate("document.getElementById('bpchart').clientWidth")+1)
+
 
 if __name__ == "__main__":
     unittest.main()
