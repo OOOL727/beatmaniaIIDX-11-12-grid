@@ -113,6 +113,13 @@ input[type=file]{position:absolute;width:1px;height:1px;opacity:0}
 .verdict p{margin:0;font-size:13px;color:#c4ccdf}
 .verdict b{color:var(--ink)}
 
+/* AI相談用エクスポート */
+.ai-export{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:12px 0 4px}
+.ai-export button{min-height:44px}
+.ai-export button:disabled{opacity:.45;cursor:not-allowed}
+.ai-export-note{flex-basis:100%;font-size:11px;color:var(--dim)}
+.ai-export-status{font-size:12px;color:var(--clear)}
+
 .legend{display:flex;flex-wrap:wrap;gap:14px;margin-bottom:22px;font-size:11px;color:var(--dim)}
 .legend span{display:flex;align-items:center;gap:6px}
 .sw{width:14px;height:14px;border-radius:3px;display:inline-block}
@@ -1954,6 +1961,209 @@ function ratingLabel(r){
   return `☆${band.lv} ${band.tier}${band.aboveTop?"以上":""}`;
 }
 
+
+// AI相談用サマリーのエクスポート。
+// 全譜面の生データではなく、帯別集計・傾向別集計・代表実績だけを
+// Markdownに圧縮する（目安: 数KB〜十数KBでAIにそのまま貼れる容量）。
+// 生成は端末内のみで、外部送信はしない。基準表はRatingと同じ固定
+// （☆9・☆10は胡椒氏版NORMAL、☆11・☆12もNORMAL）で、表示中の
+// 出典・NORMAL/HARD切り替えには連動しない。
+function exportBasisRows(lv){
+  const tbl = lv===9 ? KOSHO9 : lv===10 ? KOSHO10 : (TABLES["t"+lv]||[]);
+  return tbl.map(row=>{
+    const tier=row[0]||"未定", title=row[2]||"";
+    const [n,d]=keyOf(title);
+    const sc=SCORE[n+"|"+d];
+    const diff=skillDifficulty(lv,tier);
+    return {lv,tier,title,key:n+"|"+d,
+            tend: lv>=11 ? (row[3]||"") : "",
+            attr: lv>=11 ? (row[4]||"") : "",
+            rank:sc?sc.rank:0, bp:sc?sc.bp:null,
+            d:diff?diff.d:null};
+  });
+}
+function aiSummaryText(now=new Date()){
+  if(!Object.keys(SCORE).length) return null;
+  const est=estimateSkillModel();
+  const all=[9,10,11,12].flatMap(lv=>exportBasisRows(lv));
+  const played=all.filter(r=>r.rank>0);
+  if(!played.length) return null;
+  const md=v=>String(v).replace(/\|/g,"\\|").replace(/\s*\n\s*/g," ");
+  const pct=(a,n)=>n ? `${Math.round(a/n*100)}%` : "-";
+  const rate=(rows,minRank)=>pct(rows.filter(r=>r.rank>=minRank).length,rows.length);
+  const pad=n=>String(n).padStart(2,"0");
+  const stamp=`${now.getFullYear()}-${pad(now.getMonth()+1)}-${pad(now.getDate())} `
+    +`${pad(now.getHours())}:${pad(now.getMinutes())}`;
+  const zoneName={stable:"安定圏",proper:"適正圏",challenge:"挑戦圏",beyond:"挑戦圏より上"};
+  const lines=[];
+  lines.push("# beatmania IIDX 成績サマリー（LAMP GRID）","");
+  lines.push("これはbeatmania IIDX（SP）のクリア状況・成績を圧縮したサマリーです。"
+    +"AIに成績相談するために生成しました。","");
+  lines.push("- 難易度帯は易→難の順。☆11・☆12は地力F→E→D→C→B→B+→A→A+→S→S+"
+    +"（個人差○は地力○と同程度だが個人差が大きい帯、超個人差・未定は難度軸外）。"
+    +"☆9・☆10はF→E→D→C→B→B+→A→A+。");
+  lines.push("- ランプは FAILED < A-EASY < EASY < NORMAL（ノマゲ） < HARD < EX-HARD < FULLCOMBO。"
+    +"記録ランプは挑んだゲージで頭打ちになるため、A-EASY中心の記録では"
+    +"NORMAL以上の実績が少なく見える場合があります。");
+  lines.push("- BPはミスカウントで、少ないほど良い。調整平均BPは外れ値の影響を抑えるため"
+    +"BP値の上下10%を除外した平均（BP記録9件以下の帯は単純平均）。");
+  lines.push("- 帯別集計の率は、その帯の全譜面を母数にした割合。"
+    +"基準表は☆9・☆10が胡椒氏版NORMAL、☆11・☆12もNORMAL表。","");
+  lines.push("## 現在地","");
+  lines.push(`- 生成日時: ${stamp}${IS_DEMO?"（サンプル表示中の架空データ）":""}`);
+  lines.push(`- 対象: 表内 ${all.length}譜面中プレー済み ${played.length}譜面`
+    +`（BP記録 ${played.filter(r=>Number.isFinite(r.bp)).length}譜面）`);
+  if(est){
+    lines.push(`- Skill Rating: ${est.rating}（±${est.se}、${ratingLabel(est.rating)}相当、推定対象${est.played}譜面）`
+      +`。潜在実力θ=${Math.round(est.theta)}ptで、A-EASYが50%出る難度の推定値`
+      +`（1帯=25pt、☆12地力F=1000pt）`);
+    lines.push(`- 安定圏: ${skillZoneLabel(est.zones.stable,true)}（ノマゲ予測45%以上）`);
+    lines.push(`- 適正圏: ${skillZoneLabel(est.zones.proper)}（A-EASY予測45%以上）`);
+    lines.push(`- 挑戦圏: ${skillZoneLabel(est.zones.challenge)}（A-EASY予測20%以上）`,"");
+    lines.push("現在地付近の帯別予測確率:","",
+      "| 帯 | ゾーン | A-EASY予測 | ノマゲ予測 |","|---|---|---:|---:|");
+    for(const x of est.bandProbs){
+      lines.push(`| ☆${x.lv} ${md(x.tier)} | ${zoneName[x.zone]} `
+        +`| ${Math.round(x.aeProb*100)}% | ${Math.round(x.normalProb*100)}% |`);
+    }
+    lines.push("");
+  }else{
+    lines.push("- Skill Rating: 未判定（対象表でプレー済みの譜面が不足）","");
+  }
+  // レベル×帯の集計。帯順は易→難（BPグラフと同じ軸、未定等は末尾）。
+  lines.push("## レベル×帯の集計","");
+  const lowPlay=[];
+  for(const lv of [9,10,11,12]){
+    const rows=all.filter(r=>r.lv===lv);
+    const present=[...new Set(rows.map(r=>r.tier))];
+    const orderKey=lv===10 ? "10kosho" : String(lv);
+    const order=(BP_CHART_ORDER[orderKey]||[]).filter(t=>present.includes(t));
+    for(const t of present) if(!order.includes(t)) order.push(t);
+    lines.push(`### ☆${lv}`,"",
+      "| 帯 | 譜面 | プレー率 | A-EASY+ | EASY+ | ノマゲ+ | HARD+ | 調整平均BP（BP記録数） |",
+      "|---|---:|---:|---:|---:|---:|---:|---:|");
+    for(const tier of order){
+      const rs=rows.filter(r=>r.tier===tier);
+      const st=bandBpStat(rs);
+      const bpText=st && st.avg!==null ? `${st.avg.toFixed(1)}（${st.bpCount}）` : "-";
+      lines.push(`| ${md(tier)} | ${rs.length} | ${pct(st.played,rs.length)} `
+        +`| ${rate(rs,2)} | ${rate(rs,3)} | ${rate(rs,4)} | ${rate(rs,5)} | ${bpText} |`);
+      if(rs.length>=10 && st.rate<0.4)
+        lowPlay.push({lv,tier,played:st.played,total:rs.length,rate:st.rate});
+    }
+    lines.push("");
+  }
+  // 傾向・属性は☆11・☆12の表にだけある。適正付近（θ±100pt）に絞り、
+  // プレー済み母数で率を出す。傾向タグは1譜面に複数付くため重複あり。
+  const near=all.filter(r=>r.lv>=11 && r.rank>0 && r.d!==null
+    && (!est || Math.abs(r.d-est.theta)<=100));
+  const groupStat=(keyOfRow)=>{
+    const groups=new Map();
+    for(const r of near){
+      for(const k of keyOfRow(r)){
+        if(!k) continue;
+        if(!groups.has(k)) groups.set(k,[]);
+        groups.get(k).push(r);
+      }
+    }
+    return [...groups].map(([name,rows])=>({name,rows,st:bandBpStat(rows)}))
+      .filter(g=>g.rows.length>=5)
+      .sort((a,b)=>b.rows.length-a.rows.length || a.name.localeCompare(b.name,"ja"));
+  };
+  const groupTable=(title,groups,limit)=>{
+    if(!groups.length) return;
+    lines.push(`### ${title}`,"",
+      "| 分類 | プレー済み | A-EASY+ | ノマゲ+ | 調整平均BP |",
+      "|---|---:|---:|---:|---:|");
+    for(const g of groups.slice(0,limit)){
+      const bpText=g.st && g.st.avg!==null ? g.st.avg.toFixed(1) : "-";
+      lines.push(`| ${md(g.name)} | ${g.rows.length} | ${rate(g.rows,2)} `
+        +`| ${rate(g.rows,4)} | ${bpText} |`);
+    }
+    lines.push("");
+  };
+  lines.push("## 譜面傾向・属性（☆11・☆12、適正付近）","",
+    "適正付近（θ±100pt、約±4帯）のプレー済み譜面が対象。率はプレー済み母数。"
+    +"傾向タグは1譜面に複数付くため、分類間で重複します。","");
+  groupTable("傾向別",groupStat(r=>tags(r.tend)),15);
+  groupTable("属性別",groupStat(r=>[r.attr]),10);
+  // 代表実績: 高難度クリア上位と、適正〜挑戦圏の惜しいFAILED。
+  const fmtRow=r=>`☆${r.lv} ${r.tier}「${md(r.title)}」`
+    +` ${LAMPJA_BY_RANK[r.rank]}${Number.isFinite(r.bp)?` BP${r.bp}`:""}`
+    +(r.tend?`（${md(r.tend)}）`:"");
+  const topClears=played.filter(r=>r.rank>=2 && r.d!==null)
+    .sort((a,b)=>b.d-a.d || b.rank-a.rank
+      || (a.bp??Infinity)-(b.bp??Infinity)).slice(0,12);
+  if(topClears.length){
+    lines.push("## 代表実績（高難度クリア上位）","");
+    for(const r of topClears) lines.push(`- ${fmtRow(r)}`);
+    lines.push("");
+  }
+  const closeFailed=played.filter(r=>r.rank===1 && Number.isFinite(r.bp)
+      && r.d!==null && (!est || (r.d>=est.theta-50 && r.d<=est.theta+75)))
+    .sort((a,b)=>a.bp-b.bp || b.d-a.d).slice(0,10);
+  if(closeFailed.length){
+    lines.push("## 惜しいFAILED（適正〜挑戦圏、BPが少ない順）","");
+    for(const r of closeFailed) lines.push(`- ${fmtRow(r)}`);
+    lines.push("");
+  }
+  if(lowPlay.length){
+    lines.push("## 注意点","");
+    const list=lowPlay.sort((a,b)=>a.rate-b.rate).slice(0,8)
+      .map(x=>`☆${x.lv} ${x.tier} ${Math.round(x.rate*100)}%（${x.played}/${x.total}）`)
+      .join("、");
+    lines.push(`- 未プレーが多い帯（プレー率40%未満）: ${list}。`
+      +"これらの帯の率は未プレーを含むため低く見えます。","");
+  }
+  lines.push("---","",
+    "この成績をもとに、次に狙う帯・弱点傾向・練習方針を相談したいです。","");
+  return lines.join("\n");
+}
+function aiExportHtml(enabled){
+  return `<div class="ai-export">
+    <button type="button" id="aiCopyBtn"${enabled?"":" disabled"}>AI相談用にコピー</button>
+    <button type="button" id="aiDownloadBtn"${enabled?"":" disabled"}>ダウンロード</button>
+    <span class="ai-export-status" id="aiExportStatus" aria-live="polite"></span>
+    <span class="ai-export-note">成績サマリー（Markdown）を端末内で生成します。外部送信はしません。GPT等のAIに貼って相談できます。</span>
+  </div>`;
+}
+function bindAiExportButtons(){
+  const copyBtn=document.getElementById("aiCopyBtn");
+  const dlBtn=document.getElementById("aiDownloadBtn");
+  const status=document.getElementById("aiExportStatus");
+  if(!copyBtn || !dlBtn) return;
+  const say=msg=>{ if(status) status.textContent=msg; };
+  copyBtn.addEventListener("click",async()=>{
+    const text=aiSummaryText();
+    if(!text){ say("プレー済み譜面がありません"); return; }
+    try{
+      await navigator.clipboard.writeText(text);
+      say("コピーしました");
+    }catch(e){
+      // Clipboard APIが使えない環境向けのフォールバック。
+      const ta=document.createElement("textarea");
+      ta.value=text; ta.style.position="fixed"; ta.style.opacity="0";
+      document.body.appendChild(ta); ta.select();
+      let ok=false;
+      try{ ok=document.execCommand("copy"); }catch(_){ ok=false; }
+      ta.remove();
+      say(ok ? "コピーしました" : "コピーできませんでした。ダウンロードを使ってください");
+    }
+  });
+  dlBtn.addEventListener("click",()=>{
+    const text=aiSummaryText();
+    if(!text){ say("プレー済み譜面がありません"); return; }
+    const now=new Date(), pad=n=>String(n).padStart(2,"0");
+    const name=`lamp-grid-summary-${now.getFullYear()}${pad(now.getMonth()+1)}${pad(now.getDate())}.md`;
+    const url=URL.createObjectURL(new Blob([text],{type:"text/markdown;charset=utf-8"}));
+    const a=document.createElement("a");
+    a.href=url; a.download=name;
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(()=>URL.revokeObjectURL(url),1000);
+    say("ダウンロードしました");
+  });
+}
+
 function renderOverallSkill(){
   const el=document.getElementById("overallSkill");
   if(!el) return;
@@ -1978,7 +2188,8 @@ function renderOverallSkill(){
     : `<div style="opacity:.7;font-size:.88em">データ照合：問題なし</div>`;
 
   if(!est){
-    el.innerHTML=`<h3>現在の適正</h3>${ratingBreakdown}${auditText}`;
+    el.innerHTML=`<h3>現在の適正</h3>${ratingBreakdown}${aiExportHtml(false)}${auditText}`;
+    bindAiExportButtons();
     return;
   }
 
@@ -2014,6 +2225,7 @@ function renderOverallSkill(){
 
   el.innerHTML=`<h3>現在の適正</h3>
     ${skillCard}
+    ${aiExportHtml(true)}
     ${ratingBreakdown}
     <details style="margin:.4em 0">
       <summary style="cursor:pointer;font-weight:700">おすすめランプ</summary>
@@ -2021,6 +2233,7 @@ function renderOverallSkill(){
     </details>
     ${auditText}
     <div style="opacity:.7;font-size:.86em;margin-top:.55em">Ratingと安定圏・適正圏・挑戦圏は、プレー済み譜面のランプとBPから推定した潜在実力の目安です。</div>`;
+  bindAiExportButtons();
 }
 
 function render(){

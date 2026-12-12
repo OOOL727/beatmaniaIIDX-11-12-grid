@@ -1306,6 +1306,68 @@ class GrowthTests(unittest.TestCase):
         self.assertGreater(result["probRows"],0)
         self.assertEqual(result["anchor"],"地力B+")
 
+    def test_ai_summary_export_copy_and_download(self):
+        page=self.page()
+        # 合成データでAI相談用サマリーが生成でき、容量が貼れる程度に
+        # 収まり、コピーとダウンロードの両方が動くこと。
+        result=page.evaluate("""()=>{
+          const keep={SCORE,LV,MODE,SOURCE10};
+          SCORE={};
+          for(const lv of [9,10,11,12]){
+            exportBasisRows(lv).forEach((r,i)=>{
+              const played=i%10<7;
+              SCORE[r.key]={rank:played?(i%5===0?1:i%5===1?2:i%5===2?3:4):0,
+                            bp:played?40+(i%9)*17:null,lv};
+            });
+          }
+          renderOverallSkill();
+          const text=aiSummaryText(new Date(2026,11,13,0,50));
+          const out={
+            bytes:new TextEncoder().encode(text).length,
+            lines:text.split('\n').length,
+            head:text.split('\n').slice(0,3),
+            hasSections:['## 現在地','## レベル×帯の集計','### ☆12',
+              '## 譜面傾向・属性（☆11・☆12、適正付近）',
+              '## 代表実績（高難度クリア上位）'].every(h=>text.includes(h)),
+            copyEnabled:!document.getElementById('aiCopyBtn').disabled,
+            downloadEnabled:!document.getElementById('aiDownloadBtn').disabled,
+            note:document.querySelector('.ai-export-note')?.textContent||'',
+          };
+          window.__aiCopied=null;
+          Object.defineProperty(navigator,'clipboard',{configurable:true,
+            value:{writeText:async t=>{window.__aiCopied=t;}}});
+          document.getElementById('aiCopyBtn').click();
+          return out;
+        }""")
+        page.wait_for_function("window.__aiCopied && window.__aiCopied.length>0")
+        copied=page.evaluate("window.__aiCopied")
+        self.assertTrue(result["hasSections"])
+        self.assertLess(result["bytes"],20000)
+        self.assertGreater(result["bytes"],2000)
+        self.assertIn("beatmania IIDX 成績サマリー",result["head"][0])
+        self.assertIn("Skill Rating",copied)
+        self.assertTrue(result["copyEnabled"] and result["downloadEnabled"])
+        self.assertIn("外部送信はしません",result["note"])
+        with page.expect_download() as download_info:
+            page.click("#aiDownloadBtn")
+        download=download_info.value
+        self.assertRegex(download.suggested_filename,
+                         r"^lamp-grid-summary-\d{8}\.md$")
+        content=pathlib.Path(download.path()).read_text(encoding="utf-8")
+        self.assertIn("## レベル×帯の集計",content)
+        # プレー済みが無い場合はボタンが無効で、生成もnull。
+        empty=page.evaluate("""()=>{
+          SCORE={};
+          const noData=aiSummaryText();
+          SCORE={'x|A':{rank:0,bp:null,lv:12}};
+          renderOverallSkill();
+          return {noData,
+                  copyDisabled:document.getElementById('aiCopyBtn')?.disabled,
+                  downloadDisabled:document.getElementById('aiDownloadBtn')?.disabled};
+        }""")
+        self.assertIsNone(empty["noData"])
+        self.assertTrue(empty["copyDisabled"] and empty["downloadDisabled"])
+
 
 
 if __name__ == "__main__":
