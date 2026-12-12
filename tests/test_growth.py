@@ -991,6 +991,8 @@ class GrowthTests(unittest.TestCase):
         self.assertEqual(result["dots"],4)
         self.assertIn("+80.0",result["summary"])
         self.assertIn("地力D→地力C",result["summary"])
+        # スコア未読込では適正を判定できないため、全帯判定である旨が出る。
+        self.assertIn("適正レベルを判定できないため、全帯で判定しています",result["summary"])
         self.assertIn("未定",result["note"])
         # BP記録が無ければ空状態の案内を出す。
         page.evaluate("""()=>{
@@ -1038,13 +1040,16 @@ class GrowthTests(unittest.TestCase):
         page.locator(".tab[data-bpscope='level']").click()
         self.assertEqual(page.locator("#bpchart .bp-boundary").count(),0)
         # レベルをまたぐ区間が最大のときはサマリーにその旨が出る。
+        # ☆11上位～☆12下位の境界層（☆11は全帯A-EASY以上、☆12はFAILEDのみ）
+        # では判定範囲がレベル境界をまたぎ、☆11→☆12の跳ねが選ばれる。
         summary=page.evaluate("""()=>{
           const keep={SCORE,LV,MODE,SOURCE10,BP_CHART_SCOPE};
           SCORE={};
           for(const lv of ["9","10","11","12"]){
             rowsFor(lv, lv==="9"?"normal":MODE).forEach(r=>{
               if(r.tier==="未定") return;
-              SCORE[r.key]={rank:4,bp:lv==="9"?10:lv==="10"?15:lv==="11"?120:130};
+              SCORE[r.key]=lv==="12" ? {rank:1,bp:130}
+                : {rank:4,bp:lv==="9"?10:lv==="10"?15:20};
             });
           }
           BP_CHART_SCOPE="all";
@@ -1054,7 +1059,56 @@ class GrowthTests(unittest.TestCase):
           renderBpChart(rowsFor(LV));
           return text;
         }""")
+        self.assertIn("適正レベル付近",summary)
         self.assertIn("レベルをまたぐ区間",summary)
+
+    def test_band_bp_summary_judges_around_proper_level(self):
+        page=self.page()
+        # 適正よりはるかに下（☆9）に「適当にやった」高いBPの山があっても、
+        # サマリー判定は適正付近の帯だけで行い、山に引っ張られない。
+        result=page.evaluate("""()=>{
+          const keep={SCORE,LV,MODE,SOURCE10,BP_CHART_SCOPE};
+          SCORE={};
+          const bp9={"B+":91,"A":75,"A+":34,"超個人差":161};
+          for(const lv of ["9","10","11"]){
+            const rows=rowsFor(lv, lv==="9"?"normal":MODE);
+            const order=BP_CHART_ORDER[lv==="10"?"10nask":lv];
+            rows.forEach(r=>{
+              if(r.tier==="未定") return;
+              const bp=lv==="9" ? (bp9[r.tier] ?? 90)
+                : lv==="10" ? (r.tier==="難度0" ? 5 : 10)
+                : 20+Math.max(0,order.indexOf(r.tier))*5;
+              SCORE[r.key]={rank:4,bp};
+            });
+          }
+          BP_CHART_SCOPE="all";
+          renderBpChart(rowsFor(LV));
+          const box=document.getElementById("bpchart");
+          const out={
+            summary:box.querySelector(".bpchart-summary").textContent,
+            note:box.querySelector(".bpchart-note").textContent,
+            rangeRects:box.querySelectorAll(".bp-range").length,
+            rangeLabel:box.querySelector(".bp-range-label")?.textContent,
+            // 山自体はグラフに残る（データを隠さない）。
+            hasPeak:[...box.querySelectorAll(".bp-val")]
+              .some(e=>e.textContent==="161.0"),
+          };
+          ({SCORE,LV,MODE,SOURCE10,BP_CHART_SCOPE}=keep);
+          renderBpChart(rowsFor(LV));
+          return out;
+        }""")
+        self.assertIn("適正レベル付近",result["summary"])
+        self.assertIn("☆11上位～☆12下位",result["summary"])
+        # 判定は☆11の帯だけ: 地力D(40.0)→地力S+(90.0)で+50.0、
+        # 最も増える区間も☆11内（各帯+5.0の最初の組）。
+        self.assertIn("+50.0",result["summary"])
+        self.assertIn("☆11 地力D→☆11 個人差C",result["summary"])
+        self.assertNotIn("☆9",result["summary"].split("適正から離れた")[0])
+        self.assertNotIn("161",result["summary"])
+        self.assertEqual(result["rangeRects"],1)
+        self.assertEqual(result["rangeLabel"],"判定範囲")
+        self.assertIn("判定範囲",result["note"])
+        self.assertTrue(result["hasPeak"])
 
 
 if __name__ == "__main__":

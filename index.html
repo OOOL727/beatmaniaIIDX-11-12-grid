@@ -258,6 +258,8 @@ select{background:#162035;color:var(--ink);border:1px solid var(--line);
 .bpchart-wrap .bp-band{text-anchor:end}
 .bpchart-wrap .bp-lv{fill:var(--ink);font-size:12px;font-weight:700;text-anchor:middle}
 .bpchart-wrap .bp-boundary{stroke:var(--dim);stroke-width:1;stroke-dasharray:2 4;opacity:.55}
+.bpchart-wrap .bp-range{fill:var(--clear);opacity:.07}
+.bpchart-wrap .bp-range-label{fill:var(--clear);font-size:10px}
 .bpchart-wrap .bp-grid{stroke:var(--line);stroke-width:1;opacity:.45}
 .bpchart-wrap .bp-axis{stroke:var(--line);stroke-width:1}
 .bpchart-wrap .bp-line{stroke:var(--clear);stroke-width:2;fill:none}
@@ -1038,6 +1040,79 @@ function bandBpSeriesAll(){
       .map(s=>({...s, label:`☆${lv} ${s.tier}`})));
 }
 
+// サマリー判定の範囲は「適正帯の前後8帯」。
+// 適正よりはるかに下の帯は、力を抜いてプレーした記録などでBPが
+// 高く出て推移を歪めるため、判定から外す。8帯はおおむね半レベル分で、
+// 適正付近でBPが増え始める区間を捉えつつ遠い下位帯を除ける幅。
+// 「超個人差」「HARD地雷」は通常の難度順序と比べにくいため判定対象外
+// （グラフの点・線は従来どおり表示する）。
+const BP_JUDGE_HALF=8;
+const BP_JUDGE_EXCLUDE=new Set(["超個人差","HARD地雷"]);
+
+// 総合適正判定（renderOverallSkill と同じ考え方）から適正☆と適正帯を取り、
+// Skill Ratingも併記用に添える。判定できない場合は null。
+// NORMAL/HARD・表示レベルには連動しない（適正判定自体がNORMAL基準のため）。
+function properSkillInfo(){
+  if(!Object.keys(SCORE).length) return null;
+  const ss={9:calcLevelSkill(9,2),10:calcLevelSkill(10,2),
+            11:calcLevelSkill(11,2),12:calcLevelSkill(12,2)};
+  let proper=null, ps=null, boundary=false;
+  if(ss[12].reachedIndex>=0){ proper=12; ps=ss[12]; }
+  else if(ss[11].promote){ proper=12; ps=ss[11]; boundary=true; }
+  else{
+    for(const lv of [11,10,9]){
+      if(ss[lv].reachedIndex>=0){ proper=lv; ps=ss[lv]; break; }
+    }
+  }
+  if(!ps) return null;
+  const band=adjustedProperBand(ps);
+  if(!band) return null;
+  // 境界層は☆11上位が現在地。アンカーは☆11の適正帯に置き、
+  // 前後8帯で☆12下位まで自然に含める。
+  const anchorLv=boundary ? 11 : proper;
+  let anchorTier=band;
+  if(anchorLv===10 && SOURCE10!=="kosho"){
+    // 適正帯は胡椒氏版の帯名。NASK氏版表示では難度0〜10+へ比例対応させる。
+    const bands=skillBandsFor(10);
+    const order=BP_CHART_ORDER["10nask"].filter(t=>t.startsWith("難度"));
+    const i=bands.indexOf(band);
+    if(i>=0) anchorTier=order[Math.round(i/(bands.length-1)*(order.length-1))];
+  }
+  const sr=calculateSkillRating();
+  return {proper, band, boundary, anchorLv, anchorTier,
+          label: boundary ? `☆11上位～☆12下位（☆11 ${band}付近）`
+                          : `☆${proper} ${band}付近`,
+          ratingText: sr.rating!==null
+            ? `Skill Rating ${sr.rating}（${ratingLabel(sr.rating)}相当）` : ""};
+}
+
+// サマリー判定に使う帯の集合を決める。範囲は全難易度軸上の
+// 「適正帯の前後8帯」で定義し、表示中レベル表示ではその交わりを使う
+// （どちらの表示でも同じ考え方）。範囲内にプレー率40%以上の判定可能な
+// 帯が2つ未満なら、4帯ずつ段階的に広げる。適正が判定できない場合は
+// 従来どおり全帯（超個人差等も含む）で判定する。
+function bpJudgeRange(series, allScope){
+  const info=properSkillInfo();
+  if(!info) return {info:null, expanded:false,
+                     eligible:s=>s.avg!==null && s.reliable};
+  const axis=allScope ? series : bandBpSeriesAll();
+  const anchor=axis.findIndex(s=>s.lv===String(info.anchorLv)
+                                 && s.tier===info.anchorTier);
+  if(anchor<0) return {info:null, expanded:false,
+                        eligible:s=>s.avg!==null && s.reliable};
+  const key=s=>`${s.lv}|${s.tier}`;
+  let half=BP_JUDGE_HALF, inRange=new Set(), eligible=null;
+  for(;;){
+    inRange=new Set(axis.slice(Math.max(0,anchor-half), anchor+half+1).map(key));
+    eligible=s=>s.avg!==null && s.reliable && inRange.has(key(s))
+                && !BP_JUDGE_EXCLUDE.has(s.tier);
+    if(series.filter(eligible).length>=2) break;
+    if(half>=axis.length) break;
+    half+=4;
+  }
+  return {info, expanded:half>BP_JUDGE_HALF, inRange, key, eligible};
+}
+
 // 難易度帯が上がるにつれて調整平均BPがどう増えるかを見る折れ線グラフ（素のSVG）。
 // プレー率40%未満の帯は参考値として薄く（白抜き点・破線）表示し、
 // BP記録の無い帯は欠測として線をつながない。
@@ -1061,8 +1136,20 @@ function renderBpChart(all){
   const tip=s=>`${s.label}｜${bandBpDetail(s)}｜プレー済み ${s.played}/${s.total}譜面`
     + `（${(s.rate*100).toFixed(0)}%）`
     + (s.reliable ? "" : "｜プレー率40%未満のため参考値");
+  // サマリー判定は適正付近の範囲で行う（点・線は全帯を表示する）。
+  const judge=bpJudgeRange(series, allScope);
 
   let svg="";
+  if(judge.info){
+    // 判定範囲を薄い背景帯で示す。
+    const idx=series.map((s,i)=>judge.inRange.has(judge.key(s)) ? i : -1)
+                    .filter(i=>i>=0);
+    if(idx.length){
+      const rx=x(idx[0])-slot/2, rw=slot*(idx[idx.length-1]-idx[0]+1);
+      svg+=`<rect class="bp-range" x="${rx}" y="${mt}" width="${rw}" height="${plotH}"/>`
+        + `<text class="bp-range-label" x="${rx+4}" y="${mt+13}">判定範囲</text>`;
+    }
+  }
   for(let v=0; v<=yMax; v+=step){
     svg+=`<line class="${v===0?"bp-axis":"bp-grid"}" x1="${ml}" y1="${y(v)}" x2="${W-mr}" y2="${y(v)}"/>`
       + `<text x="${ml-6}" y="${y(v)+4}" text-anchor="end">${v}</text>`;
@@ -1096,26 +1183,49 @@ function renderBpChart(all){
       + `<text class="bp-val${s.reliable?"":" ref"}" x="${x(i)}" y="${y(s.avg)-r-4}">${s.avg.toFixed(1)}</text>`;
   });
 
-  // 一言サマリー: 40%以上の帯で、易→難に調整平均BPがどれだけ増えるか。
-  const rel=pts.filter(s=>s.reliable);
+  // 一言サマリー: 判定範囲内・40%以上の帯で、易→難に調整平均BPが
+  // どれだけ増えるか。適正から離れた下位帯の記録に引っ張られないよう、
+  // 開始→終了の変化も「最も増える区間」も判定範囲内で決める。
+  const rel=series.filter(judge.eligible);
   let summary;
   if(rel.length>=2){
     const first=rel[0], last=rel[rel.length-1], diff=last.avg-first.avg;
-    summary=`プレー率40%以上の帯では <b>${esc(first.label)}</b> 調整平均BP ${first.avg.toFixed(1)} から `
+    const head=judge.info
+      ? `適正レベル付近（${esc(judge.info.label)}`
+        + `${judge.info.ratingText?`／${esc(judge.info.ratingText)}`:""}）では、`
+      : "";
+    summary=`${head}プレー率40%以上の帯で <b>${esc(first.label)}</b> 調整平均BP ${first.avg.toFixed(1)} から `
       + `<b>${esc(last.label)}</b> ${last.avg.toFixed(1)} まで、`
       + `${diff>=0?"+":""}${diff.toFixed(1)} 変化しています。`;
-    let steep=null;
-    series.forEach((s,i)=>{
-      const n=series[i+1];
-      if(s.reliable && n && n.reliable && s.avg!==null && n.avg!==null){
-        const d=n.avg-s.avg;
-        if(d>0 && (!steep || d>steep.d)) steep={from:s.label, to:n.label, d, cross:s.lv!==n.lv};
-      }
+    // 隣り合う判定対象帯の組で最も増える区間。判定対象外の特殊帯
+    // （超個人差・HARD地雷）は飛ばして隣接とみなすが、欠測・参考値・
+    // 範囲外の帯を挟む組は数えない。
+    let steep=null, prev=null;
+    series.forEach(s=>{
+      if(judge.info && BP_JUDGE_EXCLUDE.has(s.tier)) return;
+      if(judge.eligible(s)){
+        if(prev){
+          const d=s.avg-prev.avg;
+          if(d>0 && (!steep || d>steep.d))
+            steep={from:prev.label, to:s.label, d, cross:prev.lv!==s.lv};
+        }
+        prev=s;
+      }else prev=null;
     });
     if(steep) summary+=` 隣り合う帯で最も増えるのは <b>${esc(steep.from)}→${esc(steep.to)}</b>`
       + `${steep.cross?"（レベルをまたぐ区間）":""}（+${steep.d.toFixed(1)}）です。`;
+    if(judge.info && judge.expanded)
+      summary+=` 適正付近だけでは判定できる帯が少なかったため、判定範囲を広げています。`;
+    else if(judge.info)
+      summary+=` 適正から離れた下の帯は、力を抜いてプレーした記録などでBPが高く出る場合があるため判定から外しています。`;
+    else
+      summary+=` 適正レベルを判定できないため、全帯で判定しています。`;
   }else{
-    summary=`プレー率40%以上の帯がまだ少ないため、傾向は参考値として見てください。`;
+    summary=(judge.info
+      ? `適正レベル付近（${esc(judge.info.label)}）で判定しようとしましたが、`
+      : ``)
+      + `プレー率40%以上の帯がまだ少ないため、傾向は参考値として見てください。`
+      + (judge.info ? "" : ` 適正レベルを判定できないため、全帯で判定しています。`);
   }
 
   const rows=series.map((s,i)=>(allScope && (i===0 || s.lv!==series[i-1].lv)
@@ -1135,6 +1245,11 @@ function renderBpChart(all){
     + `（BP記録9件以下の帯は除外なし＝単純平均）。`
     + `BP記録の無い帯は欠測として線をつなぎません。`
     + `「未定」帯は難度軸に置けないため除外しています。`
+    + (judge.info
+        ? `サマリーの判定は適正帯の前後${BP_JUDGE_HALF}帯（薄い背景の判定範囲）で行い、`
+          + `「超個人差」「HARD地雷」は通常の難度順序と比べにくいため判定から外します`
+          + `（点・線は表示します）。判定できる帯が少ない場合は範囲を広げ、その旨をサマリーに書きます。`
+        : `適正レベルを判定できないため、サマリーは全帯で判定しています。`)
     + (allScope ? `☆9→☆12を通しで表示し、縦の破線がレベル境界です。`
         + `☆10は現在の出典、NORMAL/HARDは現在の表に連動します（☆9はNORMAL帯）。` : "")
     + `</p>`
