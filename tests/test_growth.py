@@ -1110,16 +1110,18 @@ class GrowthTests(unittest.TestCase):
         self.assertIn("判定範囲",result["note"])
         self.assertTrue(result["hasPeak"])
 
-    def test_skill_estimation_uses_played_charts_and_bp(self):
+    def test_skill_estimation_uses_played_charts_and_normal_rate(self):
         page=self.page()
-        # 部分点: NORMALでもBPが少なければHARD相当に近い評価になる。
+        # 安定はノマゲ基準: NORMAL以上=1、EASY=0.5、ASSIST=0.25、
+        # FAILEDは低BPのときだけ小さな部分点。
         # 分母はプレー済み中心なので、未プレーが多い帯でも安定が落ちすぎない。
         result=page.evaluate("""()=>{
           const values={
-            hard:skillChartValue(5,80,5),
-            normalLowBp:skillChartValue(4,25,5),
-            normalMidBp:skillChartValue(4,80,5),
-            normalHighBp:skillChartValue(4,200,5),
+            normal:skillChartValue(4,200,4),
+            easy:skillChartValue(3,80,4),
+            assist:skillChartValue(2,80,4),
+            failedLowBp:skillChartValue(1,40,4),
+            failedHighBp:skillChartValue(1,300,4),
             failed:skillChartValue(1,20,2),
           };
           const rows=[
@@ -1133,24 +1135,27 @@ class GrowthTests(unittest.TestCase):
           ];
           const keep=skillRowsFor;
           skillRowsFor=lv=>lv===12?rows:[];
-          const stable=calcLevelSkill(12,5,SKILL_STABLE_RATE);
+          const stable=calcLevelSkill(12,4,SKILL_STABLE_RATE);
           skillRowsFor=keep;
+          const bandE=stable.bands.find(b=>b.t==='地力E');
           return {values,reached:stable.reached,
-                  rateE:stable.bands.find(b=>b.t==='地力E').rate};
+                  rateE:bandE.rate,rawRateE:bandE.rawRate};
         }""")
-        self.assertEqual(result["values"]["hard"],1)
-        self.assertGreater(result["values"]["normalLowBp"],
-                           result["values"]["normalMidBp"])
-        self.assertGreater(result["values"]["normalMidBp"],
-                           result["values"]["normalHighBp"])
+        self.assertEqual(result["values"]["normal"],1)
+        self.assertEqual(result["values"]["easy"],0.5)
+        self.assertEqual(result["values"]["assist"],0.25)
+        self.assertEqual(result["values"]["failedLowBp"],0.15)
+        self.assertEqual(result["values"]["failedHighBp"],0)
         self.assertLessEqual(result["values"]["failed"],0.2)
-        # 旧方式（全譜面分母）では地力EのHARD率は25%で安定は地力F止まり。
+        # 旧方式（全譜面分母）では地力Eのノマゲ率は50%で安定は地力F止まり。
         self.assertEqual(result["reached"],"地力E")
-        self.assertGreater(result["rateE"],0.35)
+        self.assertGreater(result["rateE"],0.65)
+        # 表示用の実ノマゲ率（部分点・ブーストなし）。
+        self.assertAlmostEqual(result["rawRateE"],25/35,places=6)
 
     def test_skill_metrics_stay_close_for_sparse_hard_records(self):
         page=self.page()
-        # ユーザー型: ☆12適正C/挑戦Bだが未プレーが多くHARD率が低い。
+        # ユーザー型: ☆12適正C/挑戦Bだが未プレーが多くノマゲ率が伸びない。
         # 安定が地力Fまで離れず、適正付近に収まること。
         result=page.evaluate("""()=>{
           const keep={SCORE,LV,MODE,SOURCE10};
@@ -1198,7 +1203,7 @@ class GrowthTests(unittest.TestCase):
           return out;
         }""")
         self.assertEqual(result["metrics"],["☆12 地力C","☆12 地力B","地力C"])
-        self.assertTrue(any("HARD相当" in n for n in result["notes"]))
+        self.assertTrue(any(n.startswith("ノマゲ率") for n in result["notes"]))
         self.assertEqual(result["anchor"],"地力C")
 
 

@@ -1519,7 +1519,7 @@ function drawMore(id, total, limit, onMore){
 
 // 総合適正レベル判定（適正・挑戦・安定の共通基盤）。
 // 旧方式は帯内の全譜面（NO PLAY含む）を分母にしていたため、触っていない
-// 譜面が多い帯ほど達成率が下がり、特に安定（HARD 30%）が実力より何帯も
+// 譜面が多い帯ほど達成率が下がり、特に安定が実力より何帯も
 // 低く出ていた。現在はプレー済み譜面を主対象とし、未プレーは0.5譜面分
 // だけ分母に入れる（未プレーは「まだ分からない」ので全否定も全肯定も
 // しない）。全譜面プレー済みなら旧方式とほぼ同じ率になる。
@@ -1535,7 +1535,7 @@ const SKILL_UNPLAYED_WEIGHT=0.5;  // 未プレー1譜面の分母への重み
 const SKILL_AUX_WEIGHT=0.5;       // 個人差帯の重み
 const SKILL_MIN_PLAYED=6;         // 帯を判定対象にする最小プレー数（重み付き）
 const SKILL_SMALL_LEVEL_PLAYED=20;// これ未満は従来方式（全譜面分母）
-const SKILL_STABLE_RATE=0.35;     // 安定: HARD相当率の到達ライン
+const SKILL_STABLE_RATE=0.65;     // 安定: ノマゲ率（部分点・ブースト込み）の到達ライン
 
 function skillBandsFor(lv){
   if(lv===9) return ["F","E","D","C","B","B+","A","A+"];
@@ -1558,20 +1558,17 @@ function skillRowsFor(lv){
   });
 }
 // 1譜面の「達成度」0〜1。目標ランプ以上は1、届かない場合もランプとBPで
-// 部分点を付ける。特に安定判定（目標HARD）では、NORMALクリアでもBPが
-// 少なければHARDに近い安定感があるものとして評価する
-// （BP30以下はHARD相当0.75、60以下0.6、100以下0.45、150以下0.3）。
-// BP不明のNORMALは中間の0.45とする。FAILEDはBPの意味が読みにくいため
-// 大きな部分点は付けない。
+// 部分点を付ける。安定判定はノマゲ（NORMALクリア）基準で、EASYクリアは
+// 0.5、ASSISTクリアは0.25の部分点とする。FAILEDはBPが少ない場合だけ
+// 小さな部分点（BP60以下0.15、120以下0.05）に留める。
 function skillChartValue(rank,bp,minRank){
   if(rank>=minRank) return 1;
   if(rank<=0) return 0;
   const hasBp=Number.isFinite(bp);
-  if(minRank===5){          // HARD相当
-    if(rank===4) return !hasBp?0.45 : bp<=30?0.75 : bp<=60?0.6
-                        : bp<=100?0.45 : bp<=150?0.3 : 0.15;
-    if(rank===3) return !hasBp?0.15 : bp<=30?0.35 : bp<=60?0.25 : 0.1;
-    if(rank===2) return 0.05;
+  if(minRank===4){          // ノマゲ基準（安定判定）
+    if(rank===3) return 0.5;
+    if(rank===2) return 0.25;
+    if(rank===1) return hasBp&&bp<=60?0.15 : hasBp&&bp<=120?0.05 : 0;
     return 0;
   }
   if(minRank===2){          // A-EASY相当
@@ -1607,10 +1604,13 @@ function calcLevelSkill(lv,minRank=2,requiredRate=0.52){
       const rr=rows.filter(r=>r.tier===x.t);
       const hit=rr.filter(r=>r.rank>=minRank).length;
       x.rate=rr.length?hit/rr.length:0;
+      x.rawRate=x.rate;
       x.eligible=true;
     }else{
       const denom=x.played + x.unplayed*SKILL_UNPLAYED_WEIGHT;
       x.rate=denom?x.value/denom:0;
+      // 表示用の実率（部分点・ブーストを含まない目標ランプ以上の割合）。
+      x.rawRate=denom?x.a/denom:0;
       x.eligible=x.played>=SKILL_MIN_PLAYED
         || (x.played>=1.5 && x.played/(x.played+x.unplayed)>=0.8);
     }
@@ -1730,8 +1730,8 @@ function calculateSkillRating(){
   const baseRating=Math.round(baseTotal/main.length);
 
   // 下位☆はRating本体へ混ぜず「ボーナス」にする。
-  // -1☆：上位15曲。下位☆HARD相当を超える強さをBonus化（最大+20）
-  // -2☆：上位5曲。 下位☆EX-HARD相当を超える強さをBonus化（最大+5）
+  // -1☆：上位15曲。基準点（基礎点+100pt）を超える強さをBonus化（最大+20）
+  // -2☆：上位5曲。 基準点（基礎点+150pt）を超える強さをBonus化（最大+5）
   // -3☆以下：対象外
   //
   // これにより下位曲を大量に埋めても本体Ratingは上がらず、
@@ -1752,8 +1752,8 @@ function calculateSkillRating(){
 
     // 下位☆Bonusは「適正☆下限を超えたか」の0/1判定ではなく、
     // 下位☆としてどれだけ強い高ランプ実績かを評価する。
-    // -1☆はその☆の基礎点+100（HARD相当）を基準、
-    // -2☆は基礎点+150（EX-HARD相当）を基準にする。
+    // -1☆はその☆の基礎点+100pt（HARDクリアの加点分）を基準、
+    // -2☆は基礎点+150pt（EX-HARDクリアの加点分）を基準にする。
     // 基準を超えた分だけ少量加点し、上限は従来どおり +20 / +5。
     const lowerFloor=ratingBase(lv,skillBandsFor(lv)[0]) || 0;
     const target=lowerFloor + (rule.diff===1 ? 100 : 150);
@@ -1986,10 +1986,10 @@ function renderOverallSkill(){
   if(!el) return;
   if(!Object.keys(SCORE).length){ el.innerHTML=""; return; }
 
-  // 挑戦到達=A-EASY相当52%、安定地力=HARD相当35%（どちらもプレー済み中心の率）。
+  // 挑戦到達=A-EASY相当52%、安定地力=ノマゲ率65%（どちらもプレー済み中心の率）。
   const s9=calcLevelSkill(9,2), s10=calcLevelSkill(10,2), s11=calcLevelSkill(11,2), s12=calcLevelSkill(12,2);
-  const h9=calcLevelSkill(9,5,SKILL_STABLE_RATE), h10=calcLevelSkill(10,5,SKILL_STABLE_RATE),
-        h11=calcLevelSkill(11,5,SKILL_STABLE_RATE), h12=calcLevelSkill(12,5,SKILL_STABLE_RATE);
+  const h9=calcLevelSkill(9,4,SKILL_STABLE_RATE), h10=calcLevelSkill(10,4,SKILL_STABLE_RATE),
+        h11=calcLevelSkill(11,4,SKILL_STABLE_RATE), h12=calcLevelSkill(12,4,SKILL_STABLE_RATE);
   const levels=[s9,s10,s11,s12];
 
   // 上位☆から独立評価する。
@@ -2013,7 +2013,7 @@ function renderOverallSkill(){
   const band=adjustedProperBand(ps) || (ps.bands[0]?.t ?? "未判定");
   const stableMap={9:h9,10:h10,11:h11,12:h12};
 
-  // 安定地力はHARD相当率で判定。適正☆に到達帯が無ければ、下位☆を
+  // 安定地力はノマゲ率で判定。適正☆に到達帯が無ければ、下位☆を
   // 順に探索して最初に見つかった到達帯を採用する。「未到達」で情報を捨てない。
   let stableLevel=proper;
   let stableState=stableMap[proper];
@@ -2040,7 +2040,7 @@ function renderOverallSkill(){
                                                  : `☆${cell.lv} ${cell.tier}`;
     const stat=stableState.bands[stableState.reachedIndex];
     stableNote=pos!==empPos ? "適正から推定"
-      : stat ? `HARD相当${Math.round(stat.effectiveRate*100)}%` : "";
+      : stat ? `ノマゲ率${Math.round((stat.rawRate??stat.effectiveRate)*100)}%` : "";
   }
 
   // 適正より下はランプ更新の推奨対象。
@@ -2081,7 +2081,7 @@ function renderOverallSkill(){
   const skillLine=
     `適正地力：<b>${boundary?`☆11 ${band}`:band}</b>　` +
     `挑戦到達：<b>${challengeBand || "未到達"}</b>（A-EASY相当52%）　` +
-    `安定地力：<b>${stableLabel}</b>（HARD相当35%）`;
+    `安定地力：<b>${stableLabel}</b>（ノマゲ率65%）`;
 
   const sr=calculateSkillRating();
   const ratingBreakdown=ratingBreakdownHtml(sr);
