@@ -1110,6 +1110,98 @@ class GrowthTests(unittest.TestCase):
         self.assertIn("判定範囲",result["note"])
         self.assertTrue(result["hasPeak"])
 
+    def test_skill_estimation_uses_played_charts_and_bp(self):
+        page=self.page()
+        # 部分点: NORMALでもBPが少なければHARD相当に近い評価になる。
+        # 分母はプレー済み中心なので、未プレーが多い帯でも安定が落ちすぎない。
+        result=page.evaluate("""()=>{
+          const values={
+            hard:skillChartValue(5,80,5),
+            normalLowBp:skillChartValue(4,25,5),
+            normalMidBp:skillChartValue(4,80,5),
+            normalHighBp:skillChartValue(4,200,5),
+            failed:skillChartValue(1,20,2),
+          };
+          const rows=[
+            ...Array.from({length:40},(_,i)=>({tier:'地力F',title:'F'+i,
+              rank:i<10?5:0,bp:i<10?30:null})),
+            ...Array.from({length:40},(_,i)=>({tier:'地力E',title:'E'+i,
+              rank:i<10?5:i<20?4:0,bp:i<10?35:i<20?40:null})),
+            // 個人差Eは地力Eの補助（半分の重み）として効く。
+            ...Array.from({length:10},(_,i)=>({tier:'個人差E',title:'xE'+i,
+              rank:5,bp:30})),
+          ];
+          const keep=skillRowsFor;
+          skillRowsFor=lv=>lv===12?rows:[];
+          const stable=calcLevelSkill(12,5,SKILL_STABLE_RATE);
+          skillRowsFor=keep;
+          return {values,reached:stable.reached,
+                  rateE:stable.bands.find(b=>b.t==='地力E').rate};
+        }""")
+        self.assertEqual(result["values"]["hard"],1)
+        self.assertGreater(result["values"]["normalLowBp"],
+                           result["values"]["normalMidBp"])
+        self.assertGreater(result["values"]["normalMidBp"],
+                           result["values"]["normalHighBp"])
+        self.assertLessEqual(result["values"]["failed"],0.2)
+        # 旧方式（全譜面分母）では地力EのHARD率は25%で安定は地力F止まり。
+        self.assertEqual(result["reached"],"地力E")
+        self.assertGreater(result["rateE"],0.35)
+
+    def test_skill_metrics_stay_close_for_sparse_hard_records(self):
+        page=self.page()
+        # ユーザー型: ☆12適正C/挑戦Bだが未プレーが多くHARD率が低い。
+        # 安定が地力Fまで離れず、適正付近に収まること。
+        result=page.evaluate("""()=>{
+          const keep={SCORE,LV,MODE,SOURCE10};
+          SCORE={};
+          const spec={
+            9:{'*':[.7,[[7,.3,0],[6,.4,8],[5,.3,20]]]},
+            10:{'*':[.75,[[6,.35,10],[5,.45,25],[4,.2,45]]]},
+            11:{'*':[.7,[[6,.25,15],[5,.45,35],[4,.3,60]]]},
+            12:{'地力F':[.8,[[5,.45,30],[4,.4,45],[3,.15,70]]],
+                '地力E':[.45,[[5,.35,35],[4,.4,40],[3,.15,70],[1,.1,120]]],
+                '地力D':[.5,[[5,.3,40],[4,.4,60],[3,.15,90],[1,.15,140]]],
+                '地力C':[.7,[[5,.2,55],[4,.45,85],[3,.2,120],[1,.15,180]]],
+                '地力B':[.65,[[5,.1,70],[4,.4,130],[3,.3,170],[1,.2,230]]],
+                '地力B+':[.6,[[4,.25,160],[3,.3,200],[1,.45,300]]],
+                '*':[.45,[[3,.2,230],[1,.8,380]]]},
+          };
+          for(const lv of [9,10,11,12]){
+            const byTier={};
+            rowsFor(lv,lv===9?'normal':'normal').forEach(r=>{
+              (byTier[r.tier]=byTier[r.tier]||[]).push(r);});
+            for(const [tier,rows] of Object.entries(byTier)){
+              const s=spec[lv][tier]||spec[lv]['*'];
+              if(!s) continue;
+              const nPlayed=Math.round(rows.length*s[0]);
+              let acc=0; const cum=s[1].map(([rank,frac,bp])=>[acc+=frac,rank,bp]);
+              rows.forEach((r,i)=>{
+                if(i>=nPlayed){SCORE[r.key]={rank:0,bp:null,lv};return;}
+                const u=(i+.5)/Math.max(1,nPlayed);
+                const hit=cum.find(c=>u<=c[0])||cum[cum.length-1];
+                SCORE[r.key]={rank:hit[1],bp:hit[2],lv};
+              });
+            }
+          }
+          renderOverallSkill();
+          const box=document.getElementById('overallSkill');
+          const out={
+            metrics:[...box.querySelectorAll('.skill-metric-value')]
+              .map(e=>e.textContent),
+            notes:[...box.querySelectorAll('.skill-metric-note')]
+              .map(e=>e.textContent),
+            rating:calculateSkillRating().rating,
+            anchor:properSkillInfo()?.anchorTier,
+          };
+          ({SCORE,LV,MODE,SOURCE10}=keep);
+          return out;
+        }""")
+        self.assertEqual(result["metrics"],["☆12 地力C","☆12 地力B","地力C"])
+        self.assertTrue(any("HARD相当" in n for n in result["notes"]))
+        self.assertEqual(result["anchor"],"地力C")
+
+
 
 if __name__ == "__main__":
     unittest.main()

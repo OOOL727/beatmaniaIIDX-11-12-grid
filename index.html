@@ -485,6 +485,11 @@ body{-webkit-text-size-adjust:100%;overscroll-behavior-y:contain}
   opacity:.7;
   margin-bottom:.15em;
 }
+.skill-metric-note{
+  font-size:.72em;
+  opacity:.7;
+  margin-top:.2em;
+}
 .skill-metric-value{
   font-weight:700;
   white-space:nowrap;
@@ -1512,10 +1517,26 @@ function drawMore(id, total, limit, onMore){
   });
 }
 
-// 総合適正レベル判定。
-// 「その☆で50%以上達成している最も難しい通常地力帯」を現在地とし、
-// 最終帯の2つ手前以上なら次の☆へ進めると判定する。
-// 個人差 / 超個人差はこの判定から除外する。
+// 総合適正レベル判定（適正・挑戦・安定の共通基盤）。
+// 旧方式は帯内の全譜面（NO PLAY含む）を分母にしていたため、触っていない
+// 譜面が多い帯ほど達成率が下がり、特に安定（HARD 30%）が実力より何帯も
+// 低く出ていた。現在はプレー済み譜面を主対象とし、未プレーは0.5譜面分
+// だけ分母に入れる（未プレーは「まだ分からない」ので全否定も全肯定も
+// しない）。全譜面プレー済みなら旧方式とほぼ同じ率になる。
+// 個人差帯は、対応する地力帯（個人差C→地力C）の補助情報として0.5倍の
+// 重みで加える（個人差は得意・不得意の振れが大きいため同格にはしない）。
+// 超個人差・未定は難度軸に置けないため使わない。
+// プレー数が少ない帯は判定対象にしない（重み付きプレー6未満）。
+// ただし譜面数の少ない帯（☆11地力S+は1譜面等）は、ほぼ全てプレーして
+// いれば判定対象にする。
+// その☆全体のプレーが20未満のときは、従来どおり全譜面分母の率で判定する
+// （データが少ないうちは旧来の目安に寄せ、少数実績で跳ねさせない）。
+const SKILL_UNPLAYED_WEIGHT=0.5;  // 未プレー1譜面の分母への重み
+const SKILL_AUX_WEIGHT=0.5;       // 個人差帯の重み
+const SKILL_MIN_PLAYED=6;         // 帯を判定対象にする最小プレー数（重み付き）
+const SKILL_SMALL_LEVEL_PLAYED=20;// これ未満は従来方式（全譜面分母）
+const SKILL_STABLE_RATE=0.35;     // 安定: HARD相当率の到達ライン
+
 function skillBandsFor(lv){
   if(lv===9) return ["F","E","D","C","B","B+","A","A+"];
   if(lv===10){
@@ -1533,43 +1554,105 @@ function skillRowsFor(lv){
     const [n,d]=keyOf(title);
     // Rating/適正判定も譜面種別を跨いでランプを借りない。
     const sc=SCORE[n+"|"+d];
-    return {tier:nt,title,rank:sc?sc.rank:0};
+    return {tier:nt,title,rank:sc?sc.rank:0,bp:sc?sc.bp:null};
   });
 }
-function calcLevelSkill(lv,minRank=2,requiredRate=0.5){
+// 1譜面の「達成度」0〜1。目標ランプ以上は1、届かない場合もランプとBPで
+// 部分点を付ける。特に安定判定（目標HARD）では、NORMALクリアでもBPが
+// 少なければHARDに近い安定感があるものとして評価する
+// （BP30以下はHARD相当0.75、60以下0.6、100以下0.45、150以下0.3）。
+// BP不明のNORMALは中間の0.45とする。FAILEDはBPの意味が読みにくいため
+// 大きな部分点は付けない。
+function skillChartValue(rank,bp,minRank){
+  if(rank>=minRank) return 1;
+  if(rank<=0) return 0;
+  const hasBp=Number.isFinite(bp);
+  if(minRank===5){          // HARD相当
+    if(rank===4) return !hasBp?0.45 : bp<=30?0.75 : bp<=60?0.6
+                        : bp<=100?0.45 : bp<=150?0.3 : 0.15;
+    if(rank===3) return !hasBp?0.15 : bp<=30?0.35 : bp<=60?0.25 : 0.1;
+    if(rank===2) return 0.05;
+    return 0;
+  }
+  if(minRank===2){          // A-EASY相当
+    return hasBp && bp<=30 ? 0.2 : 0.05;
+  }
+  const d=minRank-rank;
+  return d===1?0.4 : d===2?0.2 : 0;
+}
+function calcLevelSkill(lv,minRank=2,requiredRate=0.52){
   const bands=skillBandsFor(lv);
   const rows=skillRowsFor(lv);
+  // 個人差X → 地力X の補助として束ねる（☆11/☆12のみ該当）。
+  const auxTier=t=>t.startsWith("個人差") ? "地力"+t.slice(3) : null;
   const stats=bands.map(t=>{
-    const rr=rows.filter(r=>r.tier===t);
-    const a=rr.filter(r=>r.rank>=minRank).length;
-    return {t,n:rr.length,a,rate:rr.length?a/rr.length:0};
+    let n=0,a=0,played=0,unplayed=0,value=0;
+    for(const r of rows){
+      const w=r.tier===t ? 1 : auxTier(r.tier)===t ? SKILL_AUX_WEIGHT : 0;
+      if(!w) continue;
+      n+=w;
+      if(r.rank>0){
+        played+=w;
+        value+=w*skillChartValue(r.rank,r.bp,minRank);
+        if(r.rank>=minRank) a+=w;
+      }else unplayed+=w;
+    }
+    return {t,n,a,played,unplayed,value,rate:0,eligible:false};
   }).filter(x=>x.n);
+  const levelPlayed=stats.reduce((sum,x)=>sum+x.played,0);
+  const legacy=levelPlayed<SKILL_SMALL_LEVEL_PLAYED;
+  stats.forEach(x=>{
+    if(legacy){
+      // 従来方式: 地力帯の全譜面を分母にした単純な達成率。
+      const rr=rows.filter(r=>r.tier===x.t);
+      const hit=rr.filter(r=>r.rank>=minRank).length;
+      x.rate=rr.length?hit/rr.length:0;
+      x.eligible=true;
+    }else{
+      const denom=x.played + x.unplayed*SKILL_UNPLAYED_WEIGHT;
+      x.rate=denom?x.value/denom:0;
+      x.eligible=x.played>=SKILL_MIN_PLAYED
+        || (x.played>=1.5 && x.played/(x.played+x.unplayed)>=0.8);
+    }
+  });
 
   // 上位帯実績ブースト。
   // 1帯上=50%、2帯上=25%、3帯上=12.5%... と寄与を減衰させる。
-  // 偶発的な上位クリアで判定が跳ねすぎないよう、加点は最大20pt。
+  // 偶発的な上位クリアで判定が跳ねすぎないよう、加点は最大10pt。
+  // （プレー済み中心の率になった分、旧方式よりブーストは控えめにする）
+  // プレー数が足りない帯の率は信頼度が低いのでブースト源にしない。
   stats.forEach((x,i)=>{
     let boost=0;
     for(let j=i+1;j<stats.length;j++){
+      if(!stats[j].eligible) continue;
       const distance=j-i;
       const weight=Math.pow(0.5,distance);
       boost += stats[j].rate * weight;
     }
-    x.boost=Math.min(0.20,boost);
+    x.boost=Math.min(0.10,boost);
     x.effectiveRate=Math.min(1,x.rate+x.boost);
   });
 
   let reached=null, reachedIndex=-1;
   stats.forEach((x,i)=>{
-    if(x.effectiveRate>=requiredRate){ reached=x.t; reachedIndex=i; }
+    if(x.eligible && x.effectiveRate>=requiredRate){
+      reached=x.t; reachedIndex=i;
+    }
   });
   const finalIndex=stats.length-1;
   const promotionIndex=Math.max(0,finalIndex-2);
   return {lv,bands:stats,reached,reachedIndex,finalIndex,promotionIndex,
+          legacy,
           promote:reachedIndex>=promotionIndex && reachedIndex>=0};
 }
+// 適正・挑戦・安定の順序と距離を揃えるための全レベル共通の帯軸（易→難）。
+function skillAxis(){
+  return [9,10,11,12].flatMap(lv=>
+    skillBandsFor(lv).map(tier=>({lv,tier})));
+}
 
-// A-EASY 50%到達帯は「挑戦到達」。適正地力としては1帯易しい側に補正する。
+// A-EASY相当52%到達帯は「挑戦到達」。適正地力としては1帯易しい側に補正する。
+// （分母がプレー済み中心になった分、旧方式の50%よりラインを上げている）
 // 最下位帯の場合はそれ以上下げられないので、その帯を返す。
 function adjustedProperBand(st){
   if(st.reachedIndex<0 || !st.bands.length) return null;
@@ -1817,7 +1900,7 @@ function ratingGaugeHtml(sr,boundary=false){
   </div>`;
 }
 
-function skillCardHtml(sr, properText, band, challengeText, stableText, boundary){
+function skillCardHtml(sr, properText, band, challengeText, stableText, boundary, notes={}){
   if(!sr || sr.rating===null) return "";
   const label=ratingLabel(sr.rating);
   const properLabel=boundary ? properText : `${properText} ${band}`;
@@ -1834,14 +1917,17 @@ function skillCardHtml(sr, properText, band, challengeText, stableText, boundary
       <div class="skill-metric proper">
         <div class="skill-metric-label">適正</div>
         <div class="skill-metric-value">${properLabel}</div>
+        ${notes.proper?`<div class="skill-metric-note">${notes.proper}</div>`:""}
       </div>
       <div class="skill-metric challenge">
         <div class="skill-metric-label">挑戦</div>
         <div class="skill-metric-value">${challengeText}</div>
+        ${notes.challenge?`<div class="skill-metric-note">${notes.challenge}</div>`:""}
       </div>
       <div class="skill-metric stable">
         <div class="skill-metric-label">安定</div>
         <div class="skill-metric-value">${stableText}</div>
+        ${notes.stable?`<div class="skill-metric-note">${notes.stable}</div>`:""}
       </div>
     </div>
   </div>`;
@@ -1900,9 +1986,10 @@ function renderOverallSkill(){
   if(!el) return;
   if(!Object.keys(SCORE).length){ el.innerHTML=""; return; }
 
-  // 挑戦到達=A-EASY以上50%、安定地力=HARD以上30%。
+  // 挑戦到達=A-EASY相当52%、安定地力=HARD相当35%（どちらもプレー済み中心の率）。
   const s9=calcLevelSkill(9,2), s10=calcLevelSkill(10,2), s11=calcLevelSkill(11,2), s12=calcLevelSkill(12,2);
-  const h9=calcLevelSkill(9,5,0.30), h10=calcLevelSkill(10,5,0.30), h11=calcLevelSkill(11,5,0.30), h12=calcLevelSkill(12,5,0.30);
+  const h9=calcLevelSkill(9,5,SKILL_STABLE_RATE), h10=calcLevelSkill(10,5,SKILL_STABLE_RATE),
+        h11=calcLevelSkill(11,5,SKILL_STABLE_RATE), h12=calcLevelSkill(12,5,SKILL_STABLE_RATE);
   const levels=[s9,s10,s11,s12];
 
   // 上位☆から独立評価する。
@@ -1910,10 +1997,10 @@ function renderOverallSkill(){
   let proper=9, ps=s9, boundary=false;
 
   if(s12.reachedIndex>=0){
-    // ☆12で地力帯を50%以上達成しているなら、その帯をそのまま適正とする。
+    // ☆12で到達帯があれば、☆12を適正☆とする。
     proper=12; ps=s12;
   }else if(s11.promote){
-    // ☆11上位まで来ているが☆12の50%帯はまだ無い → 境界層。
+    // ☆11上位まで来ているが☆12の到達帯はまだ無い → 境界層。
     proper=12; ps=s11; boundary=true;
   }else{
     // ☆11→10→9の順で、実績が確認できる最も高いレベルを採用。
@@ -1926,9 +2013,8 @@ function renderOverallSkill(){
   const band=adjustedProperBand(ps) || (ps.bands[0]?.t ?? "未判定");
   const stableMap={9:h9,10:h10,11:h11,12:h12};
 
-  // 安定地力はHARD以上30%で判定。
-  // 適正☆に50%到達帯が無ければ、下位☆を順に探索して最初に見つかった
-  // HARD 30%到達帯を採用する。「未到達」で情報を捨てない。
+  // 安定地力はHARD相当率で判定。適正☆に到達帯が無ければ、下位☆を
+  // 順に探索して最初に見つかった到達帯を採用する。「未到達」で情報を捨てない。
   let stableLevel=proper;
   let stableState=stableMap[proper];
   while(stableLevel>=9 && (!stableState || !stableState.reached)){
@@ -1936,9 +2022,26 @@ function renderOverallSkill(){
     stableState=stableMap[stableLevel];
   }
   const stableBand=stableState && stableState.reached ? stableState.reached : "未到達";
-  const stableLabel=stableBand==="未到達"
-    ? "未到達"
-    : (stableLevel===proper ? stableBand : `☆${stableLevel} ${stableBand}`);
+  // 順序と距離の整合: 安定は「適正の3帯下〜適正」の範囲に収める。
+  // 実測が範囲外のときは、未プレーや古い記録の影響が大きいとみて
+  // 適正からの推定として丸め、その旨を補足に書く。
+  const axis=skillAxis();
+  const axisPos=(lv,tier)=>axis.findIndex(x=>x.lv===lv && x.tier===tier);
+  const properPos=axisPos(boundary?11:proper,band);
+  let stableLabel="未到達", stableNote="";
+  if(stableBand!=="未到達"){
+    const empPos=axisPos(stableLevel,stableBand);
+    let pos=empPos;
+    if(challengeBand && properPos>=0 && empPos>=0){
+      pos=Math.min(Math.max(empPos,properPos-3),properPos);
+    }
+    const cell=pos>=0?axis[pos]:{lv:stableLevel,tier:stableBand};
+    stableLabel=(!boundary && cell.lv===proper) ? cell.tier
+                                                 : `☆${cell.lv} ${cell.tier}`;
+    const stat=stableState.bands[stableState.reachedIndex];
+    stableNote=pos!==empPos ? "適正から推定"
+      : stat ? `HARD相当${Math.round(stat.effectiveRate*100)}%` : "";
+  }
 
   // 適正より下はランプ更新の推奨対象。
   // ☆差ではなく実績で段階を決定：HARD30% → EX-HARD、EX-HARD20% → FC。
@@ -1975,27 +2078,10 @@ function renderOverallSkill(){
     ? `☆11上位 ～ ☆12下位`
     : `☆${proper}`;
 
-  let skillLine;
-  if(boundary){
-    let boundaryStableLevel=11;
-    let boundaryStable=h11;
-    while(boundaryStableLevel>=9 && (!boundaryStable || !boundaryStable.reached)){
-      boundaryStableLevel--;
-      boundaryStable=stableMap[boundaryStableLevel];
-    }
-    const boundaryStableLabel=(boundaryStable && boundaryStable.reached)
-      ? `☆${boundaryStableLevel} ${boundaryStable.reached}`
-      : "未到達";
-    skillLine =
-      `適正地力：<b>☆11 ${band}</b>　` +
-      `挑戦到達：<b>☆11 ${challengeBand || "未到達"}</b>（A-EASY以上50%）　` +
-      `安定地力：<b>${boundaryStableLabel}</b>（HARD以上30%）`;
-  }else{
-    skillLine =
-      `適正地力：<b>${band}</b>　` +
-      `挑戦到達：<b>${challengeBand || "未到達"}</b>（A-EASY以上50%）　` +
-      `安定地力：<b>${stableLabel}</b>（HARD以上30%）`;
-  }
+  const skillLine=
+    `適正地力：<b>${boundary?`☆11 ${band}`:band}</b>　` +
+    `挑戦到達：<b>${challengeBand || "未到達"}</b>（A-EASY相当52%）　` +
+    `安定地力：<b>${stableLabel}</b>（HARD相当35%）`;
 
   const sr=calculateSkillRating();
   const ratingBreakdown=ratingBreakdownHtml(sr);
@@ -2015,9 +2101,16 @@ function renderOverallSkill(){
     : `<div style="opacity:.7;font-size:.88em">データ照合：問題なし</div>`;
 
   // 既にこの関数内で算出済みの値だけを表示に使う。
-  const challengeText = challengeBand ? `☆${proper} ${challengeBand}` : "未到達";
+  const challengeText = challengeBand
+    ? `☆${boundary?11:proper} ${challengeBand}` : "未到達";
   const stableText = stableLabel;
-  const skillCard=skillCardHtml(sr, properText, band, challengeText, stableText, boundary);
+  const challengeStat=ps.bands[ps.reachedIndex];
+  const notes={
+    challenge: challengeStat
+      ? `A-EASY相当${Math.round(challengeStat.effectiveRate*100)}%` : "",
+    stable: stableNote
+  };
+  const skillCard=skillCardHtml(sr, properText, band, challengeText, stableText, boundary, notes);
 
   el.innerHTML=`<h3>現在の適正</h3>
     ${skillCard}
@@ -2027,7 +2120,7 @@ function renderOverallSkill(){
       <div style="margin-top:.4em;line-height:1.75">${rec.join("<br>")}</div>
     </details>
     ${auditText}
-    <div style="opacity:.7;font-size:.86em;margin-top:.55em">Ratingは試験値。Baseは適正☆上位40曲、下位☆は高ランプ実績をBonus評価。適正・挑戦・安定は別ロジックで算出。</div>`;
+    <div style="opacity:.7;font-size:.86em;margin-top:.55em">Ratingは試験値。Baseは適正☆上位40曲、下位☆は高ランプ実績をBonus評価。適正・挑戦・安定はプレー済み譜面・BP・個人差帯から推定。</div>`;
 }
 
 function render(){
